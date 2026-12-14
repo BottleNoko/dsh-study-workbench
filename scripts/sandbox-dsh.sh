@@ -21,7 +21,7 @@ if [ ! -d "${DSH_HOME}/profiles/${PROFILE_NAME}" ]; then
   "$DSH_BIN" "$PROFILE_NAME" --from-default-profile web --dump-config >/dev/null
 fi
 
-echo "[2/3] 链接本地 @local/zikao-workbench 插件到纯净沙盒..."
+echo "[2/3] 链接本地 dsh-study-workbench 插件到纯净沙盒..."
 "$DSH_BIN" plugin --profile "$PROFILE_NAME" add "link:${PROJECT_DIR}"
 
 echo "[3/3] 启动纯净 DSH 沙盒 Web UI -> http://127.0.0.1:${PORT}"

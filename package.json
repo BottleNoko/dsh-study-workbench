@@ -1,18 +1,34 @@
 {
-  "name": "@local/zikao-workbench",
+  "name": "dsh-study-workbench",
   "version": "2.0.0",
   "license": "MIT",
+  "author": "BottleNoko",
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BottleNoko/dsh-study-workbench.git"
+  },
+  "homepage": "https://github.com/BottleNoko/dsh-study-workbench#readme",
+  "bugs": {
+    "url": "https://github.com/BottleNoko/dsh-study-workbench/issues"
+  },
   "keywords": [
+    "deepseek",
     "deepseek-harness",
+    "dsh",
     "dsh-plugin",
-    "zikao",
+    "cordis",
+    "study-workbench",
     "spaced-repetition",
     "sm2",
     "fsrs",
-    "study-workbench"
+    "learning",
+    "flashcards"
   ],
-  "description": "DSH 学习工作台：考纲分级微课精讲、配置化考期看板、SM-2/FSRS 原子卡片复习、错题交互流转、整套真题模拟实考、本地知识库 OCR 与 SVG 复盘大屏。",
+  "description": "求索 · DSH Study（通用自主学习工作台）：考纲分级微课精讲、配置化考期看板、SM-2/FSRS 原子卡片复习、错题交互流转、整套真题模拟实考、本地知识库 OCR 与 SVG 复盘大屏。",
   "exports": {
     ".": "./src/index.js",
     "./client": "./src/client.js",

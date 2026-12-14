@@ -1,4 +1,4 @@
 - insert:
     - id: zikao-workbench
-      name: '@local/zikao-workbench'
+      name: 'dsh-study-workbench'
       config: {}

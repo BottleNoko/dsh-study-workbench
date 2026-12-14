@@ -1,8 +1,10 @@
-# DSH 学习工作台（`dsh-study-workbench`）
+# 求索 · DSH Study（`dsh-study-workbench`）
 
-一款基于 **DeepSeek Harness（DSH / Cordis）** 打造的本地优先、零外部依赖（纯 Node.js + DSH 宿主 React）的个人学习与备考工作台插件（适用于自考、考研、考公、各类职业资格证等系统化自学场景）。
+> **不止于应试，不止于课堂。让每个人都能建立属于自己的学习体系。**
 
-所有笔记、背诵卡与错题均以标准 Markdown / JSON 存储在本地学习区（天然兼容 Obsidian 与 Git 备份），同时直连 DSH 内置大模型，实现从每日计划、原子卡片复习到错题变式练习的完整学习闭环。
+一款基于 **DeepSeek Harness（DSH / Cordis）** 打造的本地优先、零外部依赖（纯 Node.js + DSH 宿主 React）的**通用自主学习工作台插件**（适用于自考、考研、考公、职业资格证及各类系统化自主学习场景）。
+
+所有笔记、背诵卡、微课与错题均以标准 Markdown / JSON 存储在本地学习区（天然兼容 Obsidian 与 Git 备份），同时直连 DSH 内置大模型，实现从考纲精讲、每日计划、原子卡片复习到模拟实考复盘的完整学习闭环。
 
 ---
 
@@ -70,7 +72,7 @@ npm run sandbox
 
 脚本会自动：
 1. 在 `.dsh-sandbox/` 初始化零多余插件的纯净 Profile `zikao-clean`；
-2. 以 `link:` 方式挂载 `@local/zikao-workbench`；
+2. 以 `link:` 方式挂载 `dsh-study-workbench`；
 3. 使用隔离学习区 `.sandbox-study/` 在 `http://127.0.0.1:3456` 启动 Web UI（控制台会打印带 token 的访问链接）。
 
 ---
@@ -78,9 +80,20 @@ npm run sandbox
 ## 安装到日常 DSH 环境
 
 ```bash
-# 将本插件安装到指定 DSH Profile（例如 desktop）
-dsh plugin --profile desktop add "file:/path/to/zikao-workbench"
+# 方式 1：通过 npm 一键安装（推荐，同时支持 DSH 插件市场直接搜索 dsh-study-workbench）
+dsh plugin --profile web add dsh-study-workbench
+
+# 方式 2：直接从 GitHub 安装
+dsh plugin --profile web add github:BottleNoko/dsh-study-workbench
+
+# 方式 3：本地源码目录安装
+dsh plugin --profile desktop add "file:/path/to/dsh-study-workbench"
 ```
+
+### 权限与数据安全声明
+
+- **100% 本地优先**：所有学习计划、背诵卡、错题本、知识库与微课均保存在你指定的本地学习区目录内，全部路径经过 `resolveSafePath` 越界与符号链接拦截保护，采用原子写入 + 跨进程文件锁；
+- **零遥测、零强制外网**：核心学习功能仅调用 DSH 宿主内置大模型；可选的外置 TTS 语音代理默认关闭，开启后自带 SSRF 防护（拦截非回环内网地址与私网 DNS 解析）及密钥脱敏保护。
 
 在 DSH 插件配置中将 `config.root` 指向你的学习区根目录（或设置环境变量 `ZIKAO_WORKBENCH_ROOT`）：
 
