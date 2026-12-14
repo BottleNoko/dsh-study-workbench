@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { API_BASE, registerWorkbenchRoutes } from '../src/api/routes.js'
-import { deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../src/core/kb-store.js'
+import { classifyKbDoc, deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../src/core/kb-store.js'
 import { initProfile } from '../src/core/profile-store.js'
 import { createTempStudyDir } from './helpers/fixture.js'
+
+test('classifyKbDoc distinguishes textbook, handout, cram, exam and syllabus accurately', () => {
+  assert.equal(classifyKbDoc('2025年4月美学真题试卷', '一、单项选择题\n1. 题干\nA. 甲\nB. 乙\nC. 丙\nD. 丁'), 'exam')
+  assert.equal(classifyKbDoc('考前串讲高频必背知识点', '★【高频】鲍姆嘉通 1750 速记口诀'), 'cram')
+  assert.equal(classifyKbDoc('第2讲 精讲课堂讲义', '【考点1】审美活动 本节重点 老师提示'), 'handout')
+  assert.equal(classifyKbDoc('00037 美学考试大纲', '考核知识点与考核要求：识记、领会、简单应用、综合应用'), 'syllabus')
+  assert.equal(classifyKbDoc('第一章 绪论 教材原文', '美学作为一门独立学科...'), 'textbook')
+})
 
 test('kb-store saves, searches fulltext, edits and deletes local markdown docs safely', async () => {
   const { dir, cleanup } = await createTempStudyDir('zikao-kb-')

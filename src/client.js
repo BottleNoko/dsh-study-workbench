@@ -1222,8 +1222,19 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const KB_DOC_TYPES = [
+      ['textbook', '教材'],
+      ['handout', '讲义'],
+      ['cram', '串讲知识点'],
+      ['exam', '真题 / 习题'],
+      ['syllabus', '考纲 / 计划'],
+      ['other', '其他资料'],
+    ]
+    const KB_DOC_TYPE_LABEL = Object.fromEntries(KB_DOC_TYPES)
+
     function KnowledgeBaseTab({ courses, refreshTick, onNotify, onOverviewChanged }) {
       const [courseFilter, setCourseFilter] = useState('')
+      const [docTypeFilter, setDocTypeFilter] = useState('')
       const [keyword, setKeyword] = useState('')
       const [docs, setDocs] = useState([])
       const [loading, setLoading] = useState(true)
@@ -1233,6 +1244,7 @@ window.__ModuleLoader__.load({
       // 导入状态
       const [showImport, setShowImport] = useState(false)
       const [impCourse, setImpCourse] = useState(courses?.[0]?.code || '')
+      const [impDocType, setImpDocType] = useState('auto')
       const [impTitle, setImpTitle] = useState('')
       const [impMode, setImpMode] = useState('ocr_ai') // ocr_ai | vision | text
       const [impImages, setImpImages] = useState([])
@@ -1252,6 +1264,7 @@ window.__ModuleLoader__.load({
         try {
           const qs = new URLSearchParams()
           if (courseFilter) qs.set('course', courseFilter)
+          if (docTypeFilter) qs.set('docType', docTypeFilter)
           if (keyword.trim()) qs.set('q', keyword.trim())
           const res = await apiFetch(`/kb/docs?${qs.toString()}`)
           setDocs(res.items || [])
@@ -1260,7 +1273,7 @@ window.__ModuleLoader__.load({
         } finally {
           setLoading(false)
         }
-      }, [courseFilter, keyword, onNotify])
+      }, [courseFilter, docTypeFilter, keyword, onNotify])
 
       useEffect(() => {
         fetchDocs()
@@ -1336,9 +1349,9 @@ window.__ModuleLoader__.load({
             if (!impText.trim()) throw new Error('请先拖入 .md/.txt 文件或粘贴正文内容')
             const res = await apiFetch('/kb/save', {
               method: 'POST',
-              body: JSON.stringify({ courseCode: impCourse, title: impTitle.trim(), content: impText.trim(), sourceType: 'text' }),
+              body: JSON.stringify({ courseCode: impCourse, docType: impDocType, title: impTitle.trim(), content: impText.trim(), sourceType: 'text' }),
             })
-            onNotify(`已保存到本地知识库：${res.doc.relPath}`)
+            onNotify(`已保存到本地知识库（分类：${KB_DOC_TYPE_LABEL[res.doc.docType] || res.doc.docType}）`)
             setActiveDoc(res.doc)
             setEditContent(res.doc.content)
           } else {
@@ -1354,9 +1367,9 @@ window.__ModuleLoader__.load({
               setProgressMsg('正在调用 DSH 视觉模型直接识图…')
               const res = await apiFetch('/kb/ocr-import', {
                 method: 'POST',
-                body: JSON.stringify({ courseCode: impCourse, title: impTitle.trim(), images: pages, sourceType: srcType }),
+                body: JSON.stringify({ courseCode: impCourse, docType: impDocType, title: impTitle.trim(), images: pages, sourceType: srcType }),
               })
-              onNotify(`AI 视觉识图完成并存入知识库：${res.doc.relPath}`)
+              onNotify(`AI 视觉识图完成（自动分类：${KB_DOC_TYPE_LABEL[res.doc.docType] || res.doc.docType}）`)
               setActiveDoc(res.doc)
               setEditContent(res.doc.content)
             } else {
@@ -1367,13 +1380,14 @@ window.__ModuleLoader__.load({
                 method: 'POST',
                 body: JSON.stringify({
                   courseCode: impCourse,
+                  docType: impDocType,
                   title: impTitle.trim(),
                   rawText: ocrText,
                   sourceType: srcType,
                   useAiRefine: true,
                 }),
               })
-              onNotify(res.refined ? `OCR 识别 + AI 校对入库成功：${res.doc.relPath}` : `OCR 识别入库成功：${res.doc.relPath}`)
+              onNotify(`入库成功（分类：${KB_DOC_TYPE_LABEL[res.doc.docType] || res.doc.docType}）`)
               setActiveDoc(res.doc)
               setEditContent(res.doc.content)
             }
@@ -1389,6 +1403,32 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
           setProgressMsg('')
+        }
+      }
+
+      async function handleChangeDocType(nextType) {
+        if (!activeDoc || nextType === activeDoc.docType) return
+        setBusy(true)
+        try {
+          const res = await apiFetch('/kb/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              docId: activeDoc.docId,
+              courseCode: activeDoc.courseCode,
+              docType: nextType,
+              title: activeDoc.title,
+              content: activeDoc.content,
+              sourceType: activeDoc.sourceType,
+              tags: activeDoc.tags,
+            }),
+          })
+          setActiveDoc(res.doc)
+          onNotify(`已修改分类为「${KB_DOC_TYPE_LABEL[nextType] || nextType}」`)
+          await fetchDocs()
+        } catch (err) {
+          onNotify(`修改分类失败：${err.message}`)
+        } finally {
+          setBusy(false)
         }
       }
 
@@ -1476,6 +1516,12 @@ window.__ModuleLoader__.load({
               h('option', { value: '' }, '全部科目'),
               (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
             ),
+            h(
+              'select',
+              { className: 'zw-input', value: docTypeFilter, onChange: (e) => setDocTypeFilter(e.target.value) },
+              h('option', { value: '' }, '全部资料类型'),
+              KB_DOC_TYPES.map(([k, label]) => h('option', { key: k, value: k }, label)),
+            ),
             h('input', {
               className: 'zw-input',
               placeholder: '全文关键词搜索本地知识库（如：鲍姆嘉通、风雅颂）…',
@@ -1498,6 +1544,12 @@ window.__ModuleLoader__.load({
                   { className: 'zw-input', value: impCourse, onChange: (e) => setImpCourse(e.target.value) },
                   (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
                   h('option', { value: '' }, '通用资料'),
+                ),
+                h(
+                  'select',
+                  { className: 'zw-input', value: impDocType, onChange: (e) => setImpDocType(e.target.value) },
+                  h('option', { value: 'auto' }, '类型：自动识别'),
+                  KB_DOC_TYPES.map(([k, label]) => h('option', { key: k, value: k }, label)),
                 ),
                 h('input', { className: 'zw-input', placeholder: '章节标题（如：第一章·美学学科的确立）', value: impTitle, onChange: (e) => setImpTitle(e.target.value), style: { flex: 1 } }),
               ),
@@ -1574,6 +1626,11 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'zw-row' },
+                  h(
+                    'select',
+                    { className: 'zw-input', value: activeDoc.docType || 'other', disabled: busy, onChange: (e) => handleChangeDocType(e.target.value) },
+                    KB_DOC_TYPES.map(([k, label]) => h('option', { key: k, value: k }, `类型：${label}`)),
+                  ),
                   h('button', { className: 'zw-btn', onClick: () => setEditMode((v) => !v) }, editMode ? '取消编辑' : '编辑原文'),
                   h('button', { className: 'zw-btn', onClick: () => { setActiveDoc(null); setAiOutput(null) } }, '返回列表'),
                 ),
@@ -1646,6 +1703,7 @@ window.__ModuleLoader__.load({
                         'div',
                         { className: 'zw-row' },
                         h('strong', { style: { fontSize: 15, cursor: 'pointer' }, onClick: () => openDoc(d.docId) }, d.title),
+                        h('span', { className: 'zw-pill', style: { background: 'rgba(99,102,241,0.14)', color: '#4f46e5', fontWeight: 600 } }, KB_DOC_TYPE_LABEL[d.docType] || '其他资料'),
                         d.courseCode ? h('span', { className: 'zw-pill' }, d.courseCode) : null,
                         h('span', { className: 'zw-pill' }, `${d.charCount} 字`),
                       ),

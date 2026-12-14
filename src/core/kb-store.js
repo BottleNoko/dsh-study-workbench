@@ -8,6 +8,54 @@ export const KB_INDEX_REL_PATH = '.workbench/kb-index.json'
 export const KB_ROOT_DIR = '06-资料'
 const DOC_ID_RE = /^[a-f0-9]{16}$/
 
+export const DOC_TYPES = ['textbook', 'handout', 'cram', 'exam', 'syllabus', 'other']
+const ALLOWED_DOC_TYPES = new Set(DOC_TYPES)
+
+/**
+ * 结合标题关键词与正文结构特征，自动区分：
+ * - textbook（教材）
+ * - handout（讲义）
+ * - cram（串讲知识点 / 冲刺背诵）
+ * - exam（真题 / 习题试卷）
+ * - syllabus（考纲 / 考试计划）
+ * - other（其他资料）
+ */
+export function classifyKbDoc(title = '', content = '') {
+  const t = String(title || '').toLowerCase()
+  const c = String(content || '').slice(0, 6000)
+
+  const scores = { textbook: 0, handout: 0, cram: 0, exam: 0, syllabus: 0 }
+
+  // 1. 标题强信号
+  if (/真题|试卷|模拟题|模拟卷|押题卷|选择题|练习题|习题|自测/.test(t)) scores.exam += 6
+  if (/串讲|冲刺|高频|必背|核心考点|知识点汇总|押题|速记|口诀|密押/.test(t)) scores.cram += 6
+  if (/讲义|课件|网课|笔记|导学|精讲|课堂|ppt/.test(t)) scores.handout += 6
+  if (/教材|课本|通史|概论|原书|第[一二三四五六七八九十\d]+章/.test(t)) scores.textbook += 4
+  if (/考纲|大纲|考试说明|专业计划|日程|评分标准/.test(t)) scores.syllabus += 6
+
+  // 2. 正文结构特征
+  const choiceMatches = (c.match(/(?:^|\n)\s*[A-D][\.、．\s]/g) || []).length
+  if (choiceMatches >= 4) scores.exam += 5
+  if (/单项选择题|多项选择题|名词解释题|简答题|论述题|【参考答案】|正确答案/.test(c)) scores.exam += 4
+
+  if (/识记|领会|简单应用|综合应用|考核知识点|考核要求/.test(c)) scores.syllabus += 5
+  if (/★|☆|【高频】|【必背】|口诀|速记|考频|常考年份/.test(c)) scores.cram += 4
+  if (/【考点|知识点\s*\d+|老师提示|课堂小结|本节重点/.test(c)) scores.handout += 4
+
+  const paraLen = c.split(/\n{2,}/).filter((p) => p.trim().length >= 80).length
+  if (paraLen >= 3 && choiceMatches < 2) scores.textbook += 3
+
+  let best = 'other'
+  let max = 0
+  for (const [k, v] of Object.entries(scores)) {
+    if (v > max) {
+      max = v
+      best = k
+    }
+  }
+  return max >= 3 ? best : 'other'
+}
+
 export function computeDocId(relPath) {
   return createHash('sha256').update(String(relPath).replace(/\\/g, '/'), 'utf8').digest('hex').slice(0, 16)
 }
@@ -82,6 +130,7 @@ export async function listKbDocs(root, profile, filters = {}) {
   const warnings = []
 
   const courseFilter = typeof filters.course === 'string' ? filters.course.trim() : ''
+  const docTypeFilter = typeof filters.docType === 'string' ? filters.docType.trim() : ''
   const kw = typeof filters.q === 'string' ? filters.q.trim() : ''
 
   for (const relPath of diskFiles) {
@@ -100,11 +149,13 @@ export async function listKbDocs(root, profile, filters = {}) {
     const title = meta?.title || basename(relPath, '.md')
     const tags = Array.isArray(meta?.tags) ? meta.tags : []
     const sourceType = meta?.sourceType || 'text'
+    const docType = ALLOWED_DOC_TYPES.has(meta?.docType) ? meta.docType : classifyKbDoc(title, content)
     const updatedAt = meta?.updatedAt || null
 
     if (courseFilter && courseCode !== courseFilter) continue
+    if (docTypeFilter && docType !== docTypeFilter) continue
     if (kw) {
-      const hay = `${title} ${courseCode} ${tags.join(' ')} ${content}`.toLowerCase()
+      const hay = `${title} ${courseCode} ${docType} ${tags.join(' ')} ${content}`.toLowerCase()
       if (!hay.includes(kw.toLowerCase())) continue
     }
 
@@ -114,6 +165,7 @@ export async function listKbDocs(root, profile, filters = {}) {
       title,
       relPath,
       sourceType,
+      docType,
       tags,
       charCount: content.length,
       snippet: buildSnippet(content, kw),
@@ -147,6 +199,10 @@ export async function saveKbDoc(root, profile, input) {
   const title = typeof input.title === 'string' ? input.title.trim() : ''
   const content = typeof input.content === 'string' ? input.content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim() : ''
   const sourceType = ['image', 'pdf', 'text'].includes(input.sourceType) ? input.sourceType : 'text'
+  const requestedType = typeof input.docType === 'string' ? input.docType.trim() : ''
+  const docType = requestedType && requestedType !== 'auto' && ALLOWED_DOC_TYPES.has(requestedType)
+    ? requestedType
+    : classifyKbDoc(title, content)
   const tags = Array.isArray(input.tags)
     ? input.tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)).slice(0, 10)
     : []
@@ -183,6 +239,7 @@ export async function saveKbDoc(root, profile, input) {
       title,
       relPath,
       sourceType,
+      docType,
       tags,
       charCount: content.length,
       updatedAt: nowIso,
@@ -196,6 +253,7 @@ export async function saveKbDoc(root, profile, input) {
     title,
     relPath,
     sourceType,
+    docType,
     tags,
     charCount: content.length,
     content,

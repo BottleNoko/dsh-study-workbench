@@ -512,8 +512,9 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         const profile = await requireProfile(root)
         const url = new URL(request.url, 'http://localhost')
         const course = url.searchParams.get('course') || ''
+        const docType = url.searchParams.get('docType') || ''
         const q = url.searchParams.get('q') || ''
-        const data = await listKbDocs(root, profile, { course, q })
+        const data = await listKbDocs(root, profile, { course, docType, q })
         return ok(data)
       },
     },
@@ -581,6 +582,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           title,
           content: cleaned,
           sourceType,
+          docType: body.docType || 'auto',
           tags: [sourceType === 'pdf' ? '扫描PDF识图' : '拍照识图'],
         })
         return ok({ doc, model: llmRes.model }, 201)
@@ -627,6 +629,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           title,
           content: finalContent,
           sourceType,
+          docType: body.docType || 'auto',
           tags: [sourceType === 'pdf' ? '扫描PDF' : sourceType === 'image' ? '拍照OCR' : '文本导入'],
         })
         return ok({ doc, refined, model }, 201)
