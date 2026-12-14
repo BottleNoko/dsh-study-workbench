@@ -698,3 +698,56 @@ zikao-workbench/
 | `POST /mistakes/update` | 行内编辑单条错题（含元数据迁移） | `{ mistakeId, topic?, questionType?, originalQuestion?, myAnswer?, standardAnswer?, reason?, course? }` → 返回 `{ mistake, migratedFrom? }` |
 | `POST /mistakes/delete` | 删除单条错题（同步清理/重映射元数据） | `{ mistakeId }` → 返回 `{ deletedMistakeId, remainingCount }` |
 | `POST /quiz/generate`（扩展） | 新增 `source: 'exam_paper'` + `examPaperId` | 返回按真题原序生成的完整 `paper` |
+
+---
+
+## 13. v1.6.0 规格：可选外置本地 TTS 真人朗读 + AI 整套仿真大卷（20 / 28 题）
+
+> 版本目标：`v1.6.0` 在继续保持零外部运行时依赖的前提下，解决两个真实高频痛点：
+> 1. **可选外置本地 TTS 真人朗读（OpenAI 兼容 `POST /v1/audio/speech`）**：默认继续零配置浏览器原生语音；有真人播音腔需求的用户可在本地安装任意 OpenAI 兼容 TTS 服务（如 Kokoro-FastAPI、Edge-TTS 本地服务、Fish-Speech、CosyVoice、ChatTTS 等），配置后自动通过服务端安全代理流式朗读卡片与知识库，外置服务不可达时自动优雅提示并回退浏览器原生语音。
+> 2. **AI 一键生成整套仿真大卷（`full20` / `exam28`）**：在「模拟测验」新增 20 题与 28 题标准全真大卷预设，后端自动拆分「客观题批次 + 主观题批次」两阶段调用宿主模型并合并校验（避免单次输出截断与重复考点），且支持将生成的仿真大卷一键存入真题/模拟卷库，便于二刷或导出 A4 装订线打印卷。
+
+### 13.1 外置本地 TTS 配置与代理（`src/core/state-store.js`、`src/core/tts-proxy.js`）
+
+- **偏好设置扩展（`preferences.ttsConfig`）**：
+  ```json
+  {
+    "mode": "browser | external",
+    "baseUrl": "http://127.0.0.1:8880/v1",
+    "model": "kokoro",
+    "voice": "zf_xiaoxiao",
+    "apiKey": ""
+  }
+  ```
+- **安全与防 SSRF 约束**：
+  - `mode` 仅允许 `'browser'` 或 `'external'`（默认 `'browser'`）；
+  - `baseUrl` 严格校验为合法 URL，且**仅允许**：
+    - 本地回环地址：`http://127.0.0.1[:port]/...`、`http://localhost[:port]/...`、`http://[::1][:port]/...`；
+    - 或加密公网地址：`https://...`（拒绝私有局域网 IP 段 `10.*`、`172.16-31.*`、`192.168.*`、`169.254.*` 以及 `file://` 等非 HTTP(S) 协议，防止 SSRF）；
+  - `apiKey` 持久化于本地 `.workbench/state.json`，**所有读接口（`/overview`、`/preferences`）均脱敏返回 `{ ...ttsConfig, apiKey: '', hasApiKey: Boolean(raw.apiKey) }`**，前端不回显明文密钥（更新时若传 `apiKey: undefined` 保留原密钥，传 `clearApiKey: true` 清空密钥）。
+- **代理合成引擎（`src/core/tts-proxy.js`）**：
+  - `synthesizeExternalSpeech(ttsConfig, { text, speed = 1.0 })`：
+    - 校验 `text`（非空，长度 `<= 1500` 字）与 `speed`（`0.5..2.0`）；
+    - 使用 Node.js 原生 `fetch` 向 `${baseUrl.replace(/\/+$/, '')}/audio/speech` 发送标准 OpenAI TTS JSON（`{ model, input, voice, response_format: 'mp3', speed }`），设置 `20s` 超时（`AbortSignal.timeout`）并禁用重定向跟随（`redirect: 'error'` 防 SSRF 重定向绕过）；
+    - 限制响应体积 `<= 8 MB`，返回 `{ audioBuffer, contentType }`。
+
+### 13.2 AI 整套仿真大卷分批生成（`src/core/quiz-engine.js`、`src/api/routes.js`）
+
+- **新增大卷预设（`QUIZ_PRESETS`）**：
+  - `full20`：`全真模拟大卷 20 题（12单选 + 4多选 + 2名解 + 2简答 · 满分 66 分 · 建议 90 分钟）`
+  - `exam28`：`自考标准全真卷 28 题（15单选 + 5多选 + 4名解 + 4简答 · 满分 105 分 · 建议 150 分钟）`
+- **两阶段分批生成协议**：
+  - 对 `full20` / `exam28`（总题数 >= 16），`POST /quiz/generate` 自动拆分为：
+    1. **批次 1（客观题）**：生成全部单选 + 多选（严格校验客观题数量与选项字母合法性）；
+    2. **批次 2（主观题）**：传入批次 1 已覆盖考点列表避免撞题，生成全部名词解释 + 简答；
+  - 合并后统一分配连续唯一 `q_1..q_n` ID、计算 `totalScore`、附加 `durationMinutes`（`90` / `150`）返回。
+- **一键存入卷库**：
+  - 前端在答题页与结算页提供 **「💾 存入卷库」** 按钮（对非 `exam_paper` 来源的试卷显示），一键将当前试卷按标准真题卷 Schema 保存至 `.workbench/exam-papers/` 供后续二刷与 A4 打印。
+
+### 13.3 v1.6.0 新增/扩展 HTTP API（`BASE = /api/zikao-workbench`）
+
+| 方法与路径 | 用途 | 核心请求 / 响应 |
+|---|---|---|
+| `POST /tts/speak` | 代理外置本地/云端 OpenAI 兼容 TTS 合成语音 | `{ text, speed?, overrideConfig? }` → 返回 `audio/mpeg`（或对应 `audio/*`）二进制流 |
+| `PUT /preferences`（扩展） | 新增 `ttsConfig` 配置项（含 `clearApiKey`） | 返回脱敏后的 `preferences`（含 `ttsConfig.hasApiKey`） |
+| `POST /quiz/generate`（扩展） | 支持 `preset: 'full20' \| 'exam28'` 两阶段分批生成 | 返回完整 20/28 题 `paper`（含 `durationMinutes`） |

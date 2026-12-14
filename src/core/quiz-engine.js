@@ -48,6 +48,20 @@ export const QUIZ_PRESETS = Object.freeze({
     label: '全真小卷 8 题（4 单选 + 2 多选 + 1 名解 + 1 简答）',
     counts: Object.freeze({ single: 4, multiple: 2, term: 1, short: 1 }),
   }),
+  full20: Object.freeze({
+    key: 'full20',
+    label: '全真模拟大卷 20 题（12单+4多+2名解+2简答 · 90分钟）',
+    durationMinutes: 90,
+    batched: true,
+    counts: Object.freeze({ single: 12, multiple: 4, term: 2, short: 2 }),
+  }),
+  exam28: Object.freeze({
+    key: 'exam28',
+    label: '自考标准全真卷 28 题（15单+5多+4名解+4简答 · 150分钟）',
+    durationMinutes: 150,
+    batched: true,
+    counts: Object.freeze({ single: 15, multiple: 5, term: 4, short: 4 }),
+  }),
 })
 
 function escapeHtml(val) {
@@ -115,6 +129,8 @@ export function buildAiQuizPrompts({
   weakestTopics = [],
   kbDoc = null,
   sampleCards = [],
+  countsOverride = null,
+  avoidTopics = [],
 }) {
   if (!['ai_course', 'ai_weakest', 'ai_kb', 'ai_exam_mimic'].includes(source)) {
     throw new WorkbenchError('INVALID_INPUT', `不支持的 AI 组卷来源: ${source}`, 400)
@@ -126,7 +142,7 @@ export function buildAiQuizPrompts({
   const resolvedStyle = resolveTutorStyle(tutorStyle)
   const quizStyleInst = getQuizStyleInstruction(resolvedStyle)
 
-  const c = presetObj.counts
+  const c = countsOverride || presetObj.counts
   const specLines = []
   if (c.single > 0) specLines.push(`${c.single} 道单项选择题（type="single"，每题 2 分，4 个选项 A/B/C/D，answer 为单个字母如 "B"）`)
   if (c.multiple > 0) specLines.push(`${c.multiple} 道多项选择题（type="multiple"，每题 3 分，4~5 个选项 A/B/C/D/E，answer 为至少 2 个字母组合如 "ABD"）`)
@@ -171,11 +187,15 @@ export function buildAiQuizPrompts({
     quizStyleInst,
   ].join('')
 
+  const avoidBlock = Array.isArray(avoidTopics) && avoidTopics.length > 0
+    ? `\n\n【防撞题要求】以下知识点已在本套试卷客观题中考查过，本批主观题请尽量避开重复设问，拓展覆盖其他核心考点：\n${avoidTopics.slice(0, 25).join('、')}`
+    : ''
+
   const userPrompt = [
     `请为课程「${course.code} ${course.name}」命制一套结构化模拟测验卷，严格包含以下题型配比：`,
     ...specLines.map((s) => `- ${s}`),
     '',
-    contextBlock,
+    `${contextBlock}${avoidBlock}`,
     '',
     '请严格按以下 JSON Schema 输出：',
     '{',
@@ -205,7 +225,7 @@ function extractOptionLetterFromText(optText, idx) {
 /**
  * 严格解析并校验 AI 输出的模拟试卷 JSON（解决 P1-04：拒绝无解题、重复选项、部分非法题与错误配比）。
  */
-export function parseAiQuizJson(rawText, { defaultTag = '综合考点', preset = null } = {}) {
+export function parseAiQuizJson(rawText, { defaultTag = '综合考点', preset = null, expectedCounts = null, enforceDefaultScores = false } = {}) {
   const raw = String(rawText || '').trim()
   const match = raw.match(/\{[\s\S]*\}/)
   if (!match) {
@@ -281,31 +301,38 @@ export function parseAiQuizJson(rawText, { defaultTag = '综合考点', preset =
     }
 
     const rawScore = Number(it.score)
-    const score = Number.isFinite(rawScore) && rawScore > 0 && rawScore <= 50
-      ? roundHalfScore(rawScore)
-      : DEFAULT_QUESTION_SCORE[type]
+    const score = enforceDefaultScores
+      ? DEFAULT_QUESTION_SCORE[type]
+      : Number.isFinite(rawScore) && rawScore >= 0.5 && rawScore <= 50
+        ? roundHalfScore(rawScore)
+        : DEFAULT_QUESTION_SCORE[type]
+    const cleanTag = (typeof it.tag === 'string' && it.tag.trim() ? it.tag : defaultTag)
+      .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || '综合考点'
 
     actualCounts[type] += 1
     validItems.push({
       id: `q_${validItems.length + 1}`,
       type,
-      tag: typeof it.tag === 'string' && it.tag.trim() ? it.tag.trim().slice(0, 100) : defaultTag,
+      tag: cleanTag,
       score,
       stem: stem.slice(0, 3000),
-      options,
+      options: options.map((o) => o.slice(0, 600)),
       answer: cleanAnswer.slice(0, 3000),
       explanation: typeof it.explanation === 'string' ? it.explanation.trim().slice(0, 3000) : '',
       sourceCardId: null,
     })
   }
 
-  if (preset && Object.hasOwn(QUIZ_PRESETS, preset)) {
-    const expected = QUIZ_PRESETS[preset].counts
+  const targetCounts = expectedCounts || (preset && Object.hasOwn(QUIZ_PRESETS, preset) ? QUIZ_PRESETS[preset].counts : null)
+  if (targetCounts) {
     for (const t of ['single', 'multiple', 'term', 'short']) {
-      if (actualCounts[t] !== expected[t]) {
+      if (actualCounts[t] !== (targetCounts[t] || 0)) {
         throw new WorkbenchError(
           'AI_PARSE_FAILED',
-          `AI 输出题型配比不符（期望 ${preset}，实际单选 ${actualCounts.single}/多选 ${actualCounts.multiple}/名解 ${actualCounts.term}/简答 ${actualCounts.short}），请重试`,
+          `AI 输出题型配比不符（期望单选 ${targetCounts.single || 0}/多选 ${targetCounts.multiple || 0}/名解 ${targetCounts.term || 0}/简答 ${targetCounts.short || 0}，实际单选 ${actualCounts.single}/多选 ${actualCounts.multiple}/名解 ${actualCounts.term}/简答 ${actualCounts.short}），请重试`,
           502,
         )
       }

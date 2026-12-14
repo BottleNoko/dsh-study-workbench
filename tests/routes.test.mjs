@@ -117,7 +117,10 @@ test('v1.2.0 HTTP API: preferences, dock-summary, masterySummary and ?tag= filte
     // 偏好设置更新与非法拦截
     const prefOk = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'exam', quizWrongImportMode: 'auto' })
     assert.equal(prefOk.status, 200)
-    assert.deepEqual(prefOk.json.data.preferences, { tutorStyle: 'exam', quizWrongImportMode: 'auto', openWorkbenchOnStart: true })
+    assert.equal(prefOk.json.data.preferences.tutorStyle, 'exam')
+    assert.equal(prefOk.json.data.preferences.quizWrongImportMode, 'auto')
+    assert.equal(prefOk.json.data.preferences.openWorkbenchOnStart, true)
+    assert.equal(prefOk.json.data.preferences.ttsConfig.mode, 'browser')
 
     const prefBad = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'unknown' })
     assert.equal(prefBad.status, 400)
@@ -581,6 +584,120 @@ test('v1.5.0 HTTP API: 真题原卷解析/入库/实考/统计 + 卡片与错题
     })
     assert.equal(delMistake.status, 200)
     assert.equal(delMistake.json.data.remainingCount, 0)
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})
+
+test('v1.6.0 HTTP API: AI 20题仿真大卷两阶段分批生成（防撞题）与偏好 ttsConfig 脱敏', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v16-routes-')
+  let callCount = 0
+  let secondUserPrompt = ''
+  const mockLlm = {
+    listProviders: async () => ['mock-account'],
+    listModels: async () => ['mock-flash'],
+    stream: async ({ userPrompt, messages }) => {
+      callCount += 1
+      if (callCount === 1) {
+        // 第 1 批：12 单选 + 4 多选
+        const singles = Array.from({ length: 12 }, (_, i) => ({
+          type: 'single',
+          tag: `单选考点${i + 1}`,
+          score: 2,
+          stem: `单选题 ${i + 1}`,
+          options: ['A. 1', 'B. 2', 'C. 3', 'D. 4'],
+          answer: 'A',
+          explanation: '解析',
+        }))
+        const multis = Array.from({ length: 4 }, (_, i) => ({
+          type: 'multiple',
+          tag: `多选考点${i + 1}`,
+          score: 3,
+          stem: `多选题 ${i + 1}`,
+          options: ['A. 1', 'B. 2', 'C. 3', 'D. 4'],
+          answer: 'AB',
+          explanation: '解析',
+        }))
+        return { text: JSON.stringify({ items: [...singles, ...multis] }), model: 'mock-flash' }
+      }
+      secondUserPrompt = typeof userPrompt === 'string' ? userPrompt : JSON.stringify(messages || '')
+      // 第 2 批：2 名解 + 2 简答
+      const terms = Array.from({ length: 2 }, (_, i) => ({
+        type: 'term',
+        tag: `名解考点${i + 1}`,
+        score: 5,
+        stem: `名词解释 ${i + 1}`,
+        options: [],
+        answer: '概念定义',
+        explanation: '采分点',
+      }))
+      const shorts = Array.from({ length: 2 }, (_, i) => ({
+        type: 'short',
+        tag: `简答考点${i + 1}`,
+        score: 10,
+        stem: `简答题 ${i + 1}`,
+        options: [],
+        answer: '要点一；要点二',
+        explanation: '采分点',
+      }))
+      return { text: JSON.stringify({ items: [...terms, ...shorts] }), model: 'mock-flash' }
+    },
+  }
+  const { ctx, call } = createMockDshContext()
+  ctx.get = (name) => (name === 'llm' ? mockLlm : null)
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    await call('POST', `${API_BASE}/profile/init`, { templateId: 'zhejiang-chinese-202704' })
+
+    // 1. 生成 20 题仿真大卷（验证 2 次分批调用 + 合并 20 题 + 90 分钟时长 + 避开第 1 批考点）
+    const genRes = await call('POST', `${API_BASE}/quiz/generate`, {
+      source: 'ai_course',
+      courseCode: '00037',
+      preset: 'full20',
+    })
+    assert.equal(genRes.status, 200)
+    assert.equal(callCount, 2)
+    assert.equal(genRes.json.data.paper.items.length, 20)
+    assert.equal(genRes.json.data.paper.durationMinutes, 90)
+    assert.equal(genRes.json.data.paper.totalScore, 66)
+    assert.match(secondUserPrompt, /单选考点1/)
+
+    // P1-05: 验证 AI 生成的 20 题大卷可直接一键存入真题/模拟卷库
+    const saveFull = await call('POST', `${API_BASE}/exam-papers/save`, {
+      paper: {
+        schemaVersion: 1,
+        title: genRes.json.data.paper.title,
+        courseCode: genRes.json.data.paper.courseCode,
+        courseName: genRes.json.data.paper.courseName,
+        year: '2026.12',
+        durationMinutes: genRes.json.data.paper.durationMinutes,
+        sourceType: 'json_import',
+        items: genRes.json.data.paper.items,
+      },
+    })
+    assert.equal(saveFull.status, 201)
+    assert.equal(saveFull.json.data.paper.totalScore, 66)
+
+    // 2. 更新 ttsConfig 并验证 /overview 脱敏回显
+    const prefRes = await call('PUT', `${API_BASE}/preferences`, {
+      ttsConfig: {
+        mode: 'external',
+        baseUrl: 'http://127.0.0.1:8880/v1',
+        model: 'kokoro',
+        voice: 'zf_xiaoxiao',
+        apiKey: 'secret-token',
+      },
+    })
+    assert.equal(prefRes.status, 200)
+    assert.equal(prefRes.json.data.preferences.ttsConfig.apiKey, '')
+    assert.equal(prefRes.json.data.preferences.ttsConfig.hasApiKey, true)
+
+    const ovRes = await call('GET', `${API_BASE}/overview?date=2026-12-14`)
+    assert.equal(ovRes.status, 200)
+    assert.equal(ovRes.json.data.preferences.ttsConfig.apiKey, '')
+    assert.equal(ovRes.json.data.preferences.ttsConfig.hasApiKey, true)
   } finally {
     dispose()
     await cleanup()

@@ -4077,3 +4077,32 @@ EPERM: operation not permitted, mkdtemp
 - [x] P0（4/4）与 P1（10/10）及 P2（3/3）全部清零
 - [x] `npm run check && npm test` **59/59 全量通过**
 - [x] 纯净 DSH 沙盒实测通过（刷卡 `Space` 翻面快捷键、卡片/错题行内编辑与二次确认删除、真题 JSON 预览入库 + 整卷实考 + 清理删除，全程 0 控制台错误）
+
+
+---
+
+# v1.6.0 独立审计报告与修复回执（可选外置本地 TTS + AI 20/28 题仿真大卷）
+
+**审计来源**：Codex CLI 只读独立审计（完整报告存根见 `scratch/codex-v16-review.md`），检出 **P0 × 2、P1 × 10、P2 × 2**。
+
+## 全部问题修复清零清单
+
+- [x] **P0-01 `[已修复]` 已保存的 API Key 跨服务泄露风险**：`normalizeTtsConfig` 将 `apiKey` 严格与规范化 `baseUrl` 绑定，更换服务地址时绝不继承旧密钥（同时覆盖 `PUT /preferences` 与 `/tts/speak` `overrideConfig`）。
+- [x] **P0-02 `[已修复]` HTTPS 公网限制与 SSRF 防护缺口**：引入 `net.isIP` 按地址族精确识别 IPv4 私有段/CGNAT 与 IPv6（含 IPv4 映射 `::ffff:127.0.0.1`、`::`、ULA、link-local），并对 HTTPS 远程域名在连接前执行 `dns.promises.lookup({ all: true })` 阻断私网解析。
+- [x] **P1-01 `[已修复]` 8 MiB 流式内存上限**：`readResponseBytesWithLimit` 预检 `content-length` 并通过 `res.body.getReader()` 逐块计数，超 8 MB 立即 `cancel()`。
+- [x] **P1-02 `[已修复]` 错误响应脱敏**：所有 URL/网络/上游错误仅输出安全脱敏文案与 HTTP 状态码，绝不回显原始 URL 凭据或上游错误正文。
+- [x] **P1-03 `[已修复]` 大卷分值固定与下限保护**：`full20`/`exam28` 强制使用 `DEFAULT_QUESTION_SCORE`（严格 66 / 105 分），普通试卷分值要求 `>= 0.5` 杜绝舍入为 0。
+- [x] **P1-04 `[已修复]` 结算页补齐「💾 存入卷库」按钮**：答题页与交卷结算页均支持一键存入卷库。
+- [x] **P1-05 `[已修复]` AI 试卷与卷库 Schema 对齐**：`parseAiQuizJson` 将 `tag` 归一化为单行 `<= 80` 字、选项 `<= 600` 字，确保生成的 20/28 题大卷 100% 通过 `exam-papers/save`。
+- [x] **P1-06 `[已修复]` 区分「不限时」与「跟随大卷建议时长」**：新增 `timeLimitMin: 'auto'`，选择 `0`（不限时）绝不自动交卷。
+- [x] **P1-07 `[已修复]` 试听播放竞态与 Blob 释放**：`handleTestSpeak` 接入 `ttsRunToken`、`AbortController` 并在 `play()` 失败时立即 `cleanupExternalAudio()`。
+- [x] **P1-08 `[已修复]` 外置音频 `onerror` 统一回退原生语音**：避免 `autoListen` 答案朗读中断。
+- [x] **P1-09 `[已修复]` 外置 TTS 独立于浏览器原生音色 + 知识库暂停兼容**：`useTtsAvailable` 在 `external` 模式下始终可用；`handleKbPauseResume` 支持暂停/恢复 `activeExternalAudio`。
+- [x] **P1-10 `[已修复]` 保存偏好失败不误清编辑状态**：`handleUpdatePreferences` 返回布尔结果，仅成功时清理 `dirtyRef` 与密码框。
+- [x] **P2-01..P2-02 `[已修复]`**：按地址族判断后正常放行 `fc`/`fd` 开头域名；补齐跨服务密钥隔离、IPv4-mapped IPv6、DNS 私网拦截、空音频与超 8 MB 流及 20 题大卷一键入库回归测试。
+
+## 最终准入状态
+
+- [x] P0（2/2）与 P1（10/10）及 P2（2/2）全部清零
+- [x] `npm run check && npm test` **64/64 全量通过**
+- [x] 纯净 DSH 沙盒实测通过（外置 TTS 面板与 Edge-TTS/Kokoro/Fish-Speech 预设保存恢复、20/28 题仿真大卷选项与「跟随大卷建议时长」、答题页「💾 存入卷库」，全程 0 控制台错误）

@@ -514,15 +514,15 @@ window.__ModuleLoader__.load({
 
     function useTtsAvailable() {
       const [voices, setVoices] = useState(() => getZhVoices())
-      const [available, setAvailable] = useState(() => getAvailableVoices().length > 0)
+      const [browserAvail, setBrowserAvail] = useState(() => getAvailableVoices().length > 0)
       useEffect(() => {
         if (!isTtsSupported()) {
-          setAvailable(false)
+          setBrowserAvail(false)
           setVoices([])
           return
         }
         const refresh = () => {
-          setAvailable(getAvailableVoices().length > 0)
+          setBrowserAvail(getAvailableVoices().length > 0)
           setVoices(getZhVoices())
         }
         refresh()
@@ -537,11 +537,47 @@ window.__ModuleLoader__.load({
           if (synth.onvoiceschanged === refresh) synth.onvoiceschanged = prevHandler || null
         }
       }, [])
-      return { available, zhVoices: voices }
+      return { available: browserAvail || currentExternalTtsMode === 'external', zhVoices: voices }
+    }
+
+    let currentExternalTtsMode = 'browser'
+    let activeExternalAudio = null
+    let activeExternalAudioUrl = ''
+    let activeExternalAbort = null
+
+    function cleanupExternalAudio() {
+      if (activeExternalAbort) {
+        try {
+          activeExternalAbort.abort()
+        } catch {
+          // ignore
+        }
+        activeExternalAbort = null
+      }
+      if (activeExternalAudio) {
+        try {
+          activeExternalAudio.onended = null
+          activeExternalAudio.onerror = null
+          activeExternalAudio.pause()
+          activeExternalAudio.src = ''
+        } catch {
+          // ignore
+        }
+        activeExternalAudio = null
+      }
+      if (activeExternalAudioUrl) {
+        try {
+          URL.revokeObjectURL(activeExternalAudioUrl)
+        } catch {
+          // ignore
+        }
+        activeExternalAudioUrl = ''
+      }
     }
 
     function stopSpeech() {
       ttsRunToken += 1
+      cleanupExternalAudio()
       if (!isTtsSupported()) return
       try {
         window.speechSynthesis.cancel()
@@ -550,18 +586,88 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function speakTextQueue(text, { rate = 1.0, onStart, onEnd, onError } = {}) {
-      if (!isTtsSupported()) {
+    function speakTextQueue(text, { rate = 1.0, onStart, onEnd, onError, forceBrowser = false } = {}) {
+      const useExternal = !forceBrowser && currentExternalTtsMode === 'external'
+      if (!useExternal && !isTtsSupported()) {
         if (onError) onError('当前浏览器不支持原生语音朗读')
         return false
       }
-      const chunks = splitSpeechChunks(text, 120)
+      const chunks = splitSpeechChunks(text, useExternal ? 280 : 120)
       if (chunks.length === 0) {
         if (onEnd) onEnd()
         return false
       }
       stopSpeech()
       const myToken = ttsRunToken
+
+      if (useExternal) {
+        let idx = 0
+        const playNextExternal = async () => {
+          if (myToken !== ttsRunToken) return
+          if (idx >= chunks.length) {
+            if (onEnd) onEnd()
+            return
+          }
+          const controller = new AbortController()
+          activeExternalAbort = controller
+          try {
+            const res = await fetch(`${API}/tts/speak`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({ text: chunks[idx], speed: rate }),
+            })
+            if (myToken !== ttsRunToken) return
+            if (!res.ok) {
+              let msg = `HTTP ${res.status}`
+              try {
+                const j = await res.json()
+                if (j?.error?.message) msg = j.error.message
+              } catch {
+                // ignore
+              }
+              throw new Error(msg)
+            }
+            const blob = await res.blob()
+            if (myToken !== ttsRunToken) return
+            const url = URL.createObjectURL(blob)
+            activeExternalAudioUrl = url
+            const audio = new window.Audio(url)
+            activeExternalAudio = audio
+            audio.onended = () => {
+              if (myToken !== ttsRunToken) return
+              cleanupExternalAudio()
+              idx += 1
+              void playNextExternal()
+            }
+            audio.onerror = () => {
+              if (myToken !== ttsRunToken) return
+              cleanupExternalAudio()
+              if (isTtsSupported()) {
+                if (onError) onError('外置 TTS 音频播放失败，已自动回退浏览器原生语音')
+                speakTextQueue(chunks.slice(idx).join(' '), { rate, onStart, onEnd, onError, forceBrowser: true })
+              } else if (onError) {
+                onError('外置 TTS 音频播放失败')
+              }
+            }
+            await audio.play()
+          } catch (err) {
+            if (myToken !== ttsRunToken) return
+            if (err?.name === 'AbortError') return
+            cleanupExternalAudio()
+            if (isTtsSupported()) {
+              if (onError) onError(`外置 TTS 暂不可用（${err.message}），已自动回退浏览器原生语音`)
+              speakTextQueue(chunks.slice(idx).join(' '), { rate, onStart, onEnd, onError, forceBrowser: true })
+            } else if (onError) {
+              onError(`外置 TTS 朗读失败：${err.message}`)
+            }
+          }
+        }
+        if (onStart) onStart()
+        void playNextExternal()
+        return true
+      }
+
       const voice = pickZhVoice()
       let idx = 0
 
@@ -595,6 +701,279 @@ window.__ModuleLoader__.load({
       if (onStart) onStart()
       speakNext()
       return true
+    }
+
+    function ExternalTtsSettingsBlock({ ttsConfig, onSave, onNotify }) {
+      const [mode, setMode] = useState(ttsConfig?.mode || 'browser')
+      const [baseUrl, setBaseUrl] = useState(ttsConfig?.baseUrl || 'http://127.0.0.1:8880/v1')
+      const [model, setModel] = useState(ttsConfig?.model || 'kokoro')
+      const [voice, setVoice] = useState(ttsConfig?.voice || 'zf_xiaoxiao')
+      const [apiKey, setApiKey] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [testing, setTesting] = useState(false)
+      const [showGuide, setShowGuide] = useState(false)
+      const dirtyRef = useRef(false)
+
+      useEffect(() => {
+        if (dirtyRef.current) return
+        setMode(ttsConfig?.mode || 'browser')
+        setBaseUrl(ttsConfig?.baseUrl || 'http://127.0.0.1:8880/v1')
+        setModel(ttsConfig?.model || 'kokoro')
+        setVoice(ttsConfig?.voice || 'zf_xiaoxiao')
+      }, [ttsConfig?.mode, ttsConfig?.baseUrl, ttsConfig?.model, ttsConfig?.voice])
+
+      function applyPreset(p) {
+        dirtyRef.current = true
+        setMode('external')
+        setBaseUrl(p.baseUrl)
+        setModel(p.model)
+        setVoice(p.voice)
+      }
+
+      async function handleSave(clearApiKey = false) {
+        if (saving) return
+        const editSnap = { mode, baseUrl, model, voice, apiKey }
+        setSaving(true)
+        try {
+          const okSaved = await onSave(
+            {
+              ttsConfig: {
+                mode,
+                baseUrl: baseUrl.trim(),
+                model: model.trim(),
+                voice: voice.trim(),
+                ...(clearApiKey ? { clearApiKey: true } : apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+              },
+            },
+            mode === 'external' ? '已启用外置本地 TTS 真人朗读' : '已切换为浏览器原生语音朗读',
+          )
+          if (okSaved) {
+            dirtyRef.current = false
+            if (editSnap.apiKey === apiKey) setApiKey('')
+          }
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      async function handleTestSpeak() {
+        if (testing) return
+        stopSpeech()
+        const myToken = ttsRunToken
+        const controller = new AbortController()
+        activeExternalAbort = controller
+        setTesting(true)
+        try {
+          const res = await fetch(`${API}/tts/speak`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              text: '你好，这是外置本地真人语音朗读测试。祝你本次备考顺利高分通过！',
+              speed: loadSavedTtsRate(),
+              overrideConfig: {
+                mode: 'external',
+                baseUrl: baseUrl.trim(),
+                model: model.trim(),
+                voice: voice.trim(),
+                ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+              },
+            }),
+          })
+          if (myToken !== ttsRunToken) return
+          if (!res.ok) {
+            let msg = `HTTP ${res.status}`
+            try {
+              const j = await res.json()
+              if (j?.error?.message) msg = j.error.message
+            } catch {
+              // ignore
+            }
+            throw new Error(msg)
+          }
+          const blob = await res.blob()
+          if (myToken !== ttsRunToken) return
+          const url = URL.createObjectURL(blob)
+          activeExternalAudioUrl = url
+          const audio = new window.Audio(url)
+          activeExternalAudio = audio
+          audio.onended = () => cleanupExternalAudio()
+          audio.onerror = () => cleanupExternalAudio()
+          try {
+            await audio.play()
+          } catch (playErr) {
+            cleanupExternalAudio()
+            throw playErr
+          }
+          if (myToken === ttsRunToken) onNotify('外置 TTS 连接成功，正在播放测试语音')
+        } catch (err) {
+          if (err?.name === 'AbortError' || myToken !== ttsRunToken) return
+          cleanupExternalAudio()
+          onNotify(`外置 TTS 测试失败：${err.message}`)
+        } finally {
+          setTesting(false)
+        }
+      }
+
+      return h(
+        'div',
+        { className: 'zw-block', style: { cursor: 'default', flexDirection: 'column', alignItems: 'stretch', gap: 10, marginTop: 10, marginBottom: 0 } },
+        h(
+          'div',
+          { className: 'zw-row', style: { justifyContent: 'space-between', flexWrap: 'wrap' } },
+          h(
+            'div',
+            null,
+            h('strong', null, '语音朗读引擎（可选外置本地真人 TTS 模型）'),
+            h('div', { className: 'zw-sub' }, '默认零依赖浏览器原生语音；有音质需求可连接本机 Kokoro / Edge-TTS / Fish-Speech 等 OpenAI 兼容服务，断连自动回退'),
+          ),
+          h(
+            'div',
+            { className: 'zw-style-group' },
+            [
+              ['browser', '浏览器原生'],
+              ['external', '外置本地 TTS'],
+            ].map(([val, label]) =>
+              h(
+                'button',
+                {
+                  key: val,
+                  type: 'button',
+                  className: `zw-style-btn ${mode === val ? 'active' : ''}`,
+                  onClick: () => {
+                    dirtyRef.current = true
+                    setMode(val)
+                  },
+                },
+                label,
+              ),
+            ),
+          ),
+        ),
+        mode === 'external'
+          ? h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+              h(
+                'div',
+                { className: 'zw-row', style: { flexWrap: 'wrap' } },
+                h('span', { className: 'zw-sub' }, '常用本地预设：'),
+                [
+                  { label: 'Kokoro-FastAPI (8880)', baseUrl: 'http://127.0.0.1:8880/v1', model: 'kokoro', voice: 'zf_xiaoxiao' },
+                  { label: 'Edge-TTS 本地 (5050)', baseUrl: 'http://127.0.0.1:5050/v1', model: 'tts-1', voice: 'zh-CN-XiaoxiaoNeural' },
+                  { label: 'Fish-Speech (8080)', baseUrl: 'http://127.0.0.1:8080/v1', model: 'fish-speech-1.5', voice: 'default' },
+                  { label: '硅基流动 CosyVoice (国内云端)', baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/CosyVoice2-0.5B', voice: 'FunAudioLLM/CosyVoice2-0.5B:anna' },
+                ].map((p) =>
+                  h('button', { key: p.label, type: 'button', className: 'zw-btn', style: { padding: '3px 8px', fontSize: 12 }, onClick: () => applyPreset(p) }, p.label),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'zw-row', style: { flexWrap: 'wrap' } },
+                h('input', {
+                  className: 'zw-input',
+                  placeholder: 'OpenAI 兼容地址（如 http://127.0.0.1:8880/v1）',
+                  value: baseUrl,
+                  onChange: (e) => { dirtyRef.current = true; setBaseUrl(e.target.value) },
+                  style: { flex: 2, minWidth: 220 },
+                }),
+                h('input', {
+                  className: 'zw-input',
+                  placeholder: '模型名（如 kokoro）',
+                  value: model,
+                  onChange: (e) => { dirtyRef.current = true; setModel(e.target.value) },
+                  style: { flex: 1, minWidth: 110 },
+                }),
+                h('input', {
+                  className: 'zw-input',
+                  placeholder: '音色名（如 zf_xiaoxiao）',
+                  value: voice,
+                  onChange: (e) => { dirtyRef.current = true; setVoice(e.target.value) },
+                  style: { flex: 1, minWidth: 120 },
+                }),
+              ),
+              h(
+                'div',
+                { className: 'zw-row', style: { flexWrap: 'wrap' } },
+                h('input', {
+                  className: 'zw-input',
+                  type: 'password',
+                  placeholder: ttsConfig?.hasApiKey ? 'API Key 已保存（留空保持不变）' : 'API Key（本地服务通常留空）',
+                  value: apiKey,
+                  onChange: (e) => { dirtyRef.current = true; setApiKey(e.target.value) },
+                  style: { flex: 1, minWidth: 200 },
+                }),
+                ttsConfig?.hasApiKey
+                  ? h('button', { type: 'button', className: 'zw-btn', disabled: saving, onClick: () => handleSave(true) }, '清空密钥')
+                  : null,
+                h('button', { type: 'button', className: 'zw-btn', disabled: testing, onClick: handleTestSpeak }, testing ? '测试中…' : '🔊 测试外置朗读'),
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => setShowGuide((v) => !v) }, showGuide ? '收起安装与费用指引' : '📖 安装教程 & 费用预估'),
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: saving, onClick: () => handleSave(false) }, saving ? '保存中…' : '保存朗读配置'),
+              ),
+              h(
+                'div',
+                { className: 'zw-sub', style: { fontSize: 11.5 } },
+                '💡 本机免费模型（Kokoro / Edge-TTS / Fish-Speech）API Key 留空即可（¥0）；如改填付费云端 TTS API，请点上方「📖 安装教程 & 费用预估」先确认单价。',
+              ),
+              showGuide
+                ? h(
+                    'div',
+                    {
+                      className: 'zw-prompt-box',
+                      style: { maxHeight: 'none', fontSize: 12.5, lineHeight: 1.6 },
+                    },
+                    h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '🌟 方案一（最省事 · 零安装 · ¥0）：直接用 Microsoft Edge 打开本页'),
+                    h('div', { className: 'zw-sub', style: { marginBottom: 10 } }, '切回「浏览器原生」模式，Edge 自带免费微软 Xiaoxiao / Yunxi 真人神经网络音色，插件会自动选中，什么都不用装。'),
+                    h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '🤖 方案二（小白推荐 · ¥0）：直接让 DSH 助手帮你装好本地真人语音'),
+                    h('div', { className: 'zw-sub', style: { marginBottom: 6 } }, '不用自己记命令或配环境，点下面按钮复制一句话发到左侧 DSH 对话框，DSH 会自动检测你的电脑环境（Mac/Win/Python/Docker）帮你装好并启动：'),
+                    h(
+                      'div',
+                      { className: 'zw-row', style: { marginBottom: 10, flexWrap: 'wrap' } },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'zw-btn zw-btn-primary',
+                          style: { fontSize: 12 },
+                          onClick: async () => {
+                            const prompt = '请帮我在本机安装并启动一个免费的 OpenAI 兼容中文真人语音（TTS）本地服务，供我的 DSH 学习工作台使用。请先自动检测我电脑上有哪些环境（优先看是否有 Python / Docker），选最简单稳定的一种方式帮我装好并后台运行在 http://127.0.0.1:5050/v1（推荐 openai-edge-tts，使用 zh-CN-XiaoxiaoNeural 音色，免费免显卡；或 8880 端口的 Kokoro-FastAPI）。完成后告诉我服务地址、模型名和音色名，并帮我测试一下端口是否已连通。'
+                            await copyText(prompt)
+                            onNotify('已复制安装指令！直接粘贴发给左侧 DSH 对话框，助手会自动帮你装好')
+                          },
+                        },
+                        '✨ 一键复制指令，发给 DSH 助手帮我装（Edge-TTS 免费真人音）',
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'zw-btn',
+                          style: { fontSize: 12 },
+                          onClick: async () => {
+                            const prompt = '请帮我在本机安装并启动一个 100% 离线的 Kokoro-FastAPI 中文语音（TTS）本地服务（端口 http://127.0.0.1:8880/v1，模型 kokoro，音色 zf_xiaoxiao）。请先检测我的电脑环境（Mac/Win、Docker/Python），自动选择最简单的方式安装并在后台启动，完成后帮我验证端口连通性。'
+                            await copyText(prompt)
+                            onNotify('已复制离线 Kokoro 安装指令，发给左侧 DSH 对话框即可自动安装')
+                          },
+                        },
+                        '复制离线 Kokoro 指令发给 DSH',
+                      ),
+                    ),
+                    h('div', { style: { fontWeight: 600, marginBottom: 4 } }, '💳 方案三：国内直连 / 海外云端 TTS API 平台与费用预估（按每天刷 50 张卡 ≈ 6,000 字 / 每月 18 万字估算）'),
+                    h('div', { className: 'zw-sub' }, '• 【国内直连 · 推荐】硅基流动 SiliconFlow（api.siliconflow.cn/v1 · CosyVoice2）：无需魔法、常带新人体验金，约 ¥0.05~0.15 / 万字 → 每月约 ¥1~3；'),
+                    h('div', { className: 'zw-sub' }, '• 【中文高拟真】Fish Audio（fish.audio）：中文播音质感强，按字量计费，约 ¥0.1~0.2 / 万字 → 每月约 ¥2~4；'),
+                    h('div', { className: 'zw-sub' }, '• 【国内大厂云】阿里云百炼 CosyVoice / 火山引擎豆包语音 / 讯飞开放平台：均支持国内直连与免费试用额度（需通过其 OpenAI 兼容网关或中转填入地址）；'),
+                    h('div', { className: 'zw-sub' }, '• 【海外参考】OpenAI 官方 tts-1：约 $15 / 百万字符（≈ ¥1.1 / 万字）→ 每月约 ¥20（以上均为估算，实际以各平台官网实时计费为准，建议在控制台设置月度消费上限）。'),
+                  )
+                : null,
+            )
+          : h(
+              'div',
+              { className: 'zw-row' },
+              ttsConfig?.mode === 'external'
+                ? h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: saving, onClick: () => handleSave(false) }, saving ? '保存中…' : '确认切回浏览器原生')
+                : null,
+            ),
+      )
     }
 
     function scoreToneClass(score) {
@@ -2203,10 +2582,12 @@ window.__ModuleLoader__.load({
         if (!ttsSupported) return
         try {
           if (kbTtsState === 'playing') {
-            window.speechSynthesis.pause()
+            if (activeExternalAudio) activeExternalAudio.pause()
+            else if (isTtsSupported()) window.speechSynthesis.pause()
             setKbTtsState('paused')
           } else if (kbTtsState === 'paused') {
-            window.speechSynthesis.resume()
+            if (activeExternalAudio) void activeExternalAudio.play()
+            else if (isTtsSupported()) window.speechSynthesis.resume()
             setKbTtsState('playing')
           }
         } catch {
@@ -3448,7 +3829,9 @@ window.__ModuleLoader__.load({
           const res = await apiFetch('/quiz/generate', { method: 'POST', body: JSON.stringify(payload) })
           const nextAttemptId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
           const now = Date.now()
-          const limitMins = Number(timeLimitMin) || 0
+          const limitMins = timeLimitMin === 'auto'
+            ? Number(res.paper?.durationMinutes) || 0
+            : Number(timeLimitMin) || 0
           activeAttemptRef.current = nextAttemptId
           gradeReqSeqRef.current += 1
           importReqSeqRef.current += 1
@@ -3619,6 +4002,44 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function handleSavePaperToLibrary() {
+        if (!paper || busy) return
+        setBusy(true)
+        try {
+          const res = await apiFetch('/exam-papers/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              paper: {
+                schemaVersion: 1,
+                title: paper.title,
+                courseCode: paper.courseCode,
+                courseName: paper.courseName,
+                year: new Date().toISOString().slice(0, 7).replace('-', '.'),
+                durationMinutes: Number(paper.durationMinutes) || 90,
+                sourceType: 'json_import',
+                items: paper.items.map((it) => ({
+                  id: it.id,
+                  section: it.section || undefined,
+                  type: it.type,
+                  tag: it.tag || '综合考点',
+                  score: it.score,
+                  stem: it.stem,
+                  options: Array.isArray(it.options) ? it.options : [],
+                  answer: it.answer,
+                  explanation: it.explanation || '',
+                })),
+              },
+            }),
+          })
+          onNotify(`已将「${res.paper.title}」存入真题/模拟卷库，随时可二刷或导出 A4 打印`)
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`存入卷库失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
       async function handleExportPrint(mode) {
         if (!paper) return
         // 在用户点击同步时机尝试打开预览窗，避免异步 fetch 后被浏览器/WebView 拦截弹窗
@@ -3706,6 +4127,8 @@ window.__ModuleLoader__.load({
                     h('option', { value: 'quick5' }, '快速 5 题（3单选+1多选+1简答）'),
                     h('option', { value: 'objective5' }, '客观冲刺 5 题（3单选+2多选）'),
                     h('option', { value: 'full8' }, '全真小卷 8 题（4单+2多+1名解+1简答）'),
+                    h('option', { value: 'full20' }, '全真模拟大卷 20 题（12单+4多+2名解+2简答 · 90分钟）'),
+                    h('option', { value: 'exam28' }, '自考标准全真卷 28 题（15单+5多+4名解+4简答 · 150分钟）'),
                   )
                 : h(
                     'select',
@@ -3716,6 +4139,7 @@ window.__ModuleLoader__.load({
                 'select',
                 { className: 'zw-input', value: timeLimitMin, title: '计时方式', onChange: (e) => setTimeLimitMin(e.target.value) },
                 h('option', { value: '0' }, '计时：不限时'),
+                h('option', { value: 'auto' }, '计时：跟随大卷建议时长'),
                 h('option', { value: '10' }, '倒计时：10 分钟'),
                 h('option', { value: '15' }, '倒计时：15 分钟'),
                 h('option', { value: '30' }, '倒计时：30 分钟'),
@@ -3811,6 +4235,9 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'zw-row' },
                 h('span', { className: `zw-pill ${remainingSec !== null && remainingSec <= 60 ? 'zw-score-weak' : ''}` }, `${remainingSec !== null ? '⏳ 剩余 ' : '⏱ '}${mm}:${ss}`),
+                paper.source !== 'exam_paper'
+                  ? h('button', { type: 'button', className: 'zw-btn', disabled: busy, onClick: handleSavePaperToLibrary }, '💾 存入卷库')
+                  : null,
                 h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPrint('paper') }, '🖨 打印空白 A4 卷'),
                 h('button', { type: 'button', className: 'zw-btn', onClick: resetToSetup }, '放弃返回'),
               ),
@@ -3922,6 +4349,9 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'zw-row' },
+              paper?.source !== 'exam_paper'
+                ? h('button', { type: 'button', className: 'zw-btn', disabled: busy, onClick: handleSavePaperToLibrary }, '💾 存入卷库')
+                : null,
               h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPrint('paper') }, '🖨 打印空白卷（A4）'),
               h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPrint('answer') }, '🖨 打印答案解析卷（A4）'),
               h('button', { type: 'button', className: 'zw-btn', onClick: resetToSetup }, '再来一套'),
@@ -4901,7 +5331,7 @@ window.__ModuleLoader__.load({
 
       const handleUpdatePreferences = useCallback(
         async (patch, okMsg) => {
-          if (prefSaving) return
+          if (prefSaving) return false
           const myPrefVer = ++prefVersionRef.current
           setPrefSaving(true)
           try {
@@ -4914,8 +5344,10 @@ window.__ModuleLoader__.load({
             }
             emitWorkbenchUpdated()
             if (okMsg) flash(okMsg)
+            return true
           } catch (err) {
             flash(`保存偏好失败：${err.message}`)
+            return false
           } finally {
             setPrefSaving(false)
           }
@@ -5087,6 +5519,7 @@ window.__ModuleLoader__.load({
       }
 
       const { profile, today } = data
+      currentExternalTtsMode = data.preferences?.ttsConfig?.mode === 'external' ? 'external' : 'browser'
 
       return wrap(
         h(
@@ -5370,6 +5803,11 @@ window.__ModuleLoader__.load({
                     ),
                   ),
                 ),
+                h(ExternalTtsSettingsBlock, {
+                  ttsConfig: data.preferences?.ttsConfig,
+                  onSave: handleUpdatePreferences,
+                  onNotify: flash,
+                }),
               ),
               h(ScheduleEditor, { profile, onSaved: load, onNotify: flash }),
               h(

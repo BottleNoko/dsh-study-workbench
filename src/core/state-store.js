@@ -1,5 +1,6 @@
 import { readJsonIfExists, updateFileAtomic } from './atomic-fs.js'
 import { assertStrictDate } from './schedule.js'
+import { DEFAULT_TTS_CONFIG, normalizeTtsConfig, redactTtsConfig } from './tts-proxy.js'
 import { resolveSafePath, WorkbenchError } from './workspace.js'
 
 export const STATE_REL_PATH = '.workbench/state.json'
@@ -10,18 +11,19 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   tutorStyle: 'direct',
   quizWrongImportMode: 'confirm',
   openWorkbenchOnStart: true,
+  ttsConfig: DEFAULT_TTS_CONFIG,
 })
 
 function defaultState() {
   return {
     schemaVersion: 1,
     updatedAt: new Date().toISOString(),
-    preferences: { ...DEFAULT_PREFERENCES },
+    preferences: { ...DEFAULT_PREFERENCES, ttsConfig: { ...DEFAULT_TTS_CONFIG } },
     daily: {},
   }
 }
 
-export function getPreferences(state) {
+export function getPreferences(state, { includeSecret = false } = {}) {
   const raw = state && typeof state === 'object' && !Array.isArray(state) && state.preferences && typeof state.preferences === 'object' && !Array.isArray(state.preferences)
     ? state.preferences
     : {}
@@ -34,7 +36,11 @@ export function getPreferences(state) {
   const openWorkbenchOnStart = typeof raw.openWorkbenchOnStart === 'boolean'
     ? raw.openWorkbenchOnStart
     : DEFAULT_PREFERENCES.openWorkbenchOnStart
-  return { tutorStyle, quizWrongImportMode, openWorkbenchOnStart }
+  const rawTts = raw.ttsConfig && typeof raw.ttsConfig === 'object' && !Array.isArray(raw.ttsConfig)
+    ? { ...DEFAULT_TTS_CONFIG, ...raw.ttsConfig }
+    : { ...DEFAULT_TTS_CONFIG }
+  const ttsConfig = includeSecret ? rawTts : redactTtsConfig(rawTts)
+  return { tutorStyle, quizWrongImportMode, openWorkbenchOnStart, ttsConfig }
 }
 
 function ensureDaily(state, dateStr) {
@@ -214,10 +220,10 @@ export async function updatePreferences(root, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     throw new WorkbenchError('INVALID_INPUT', '偏好参数必须为对象', 400)
   }
-  const allowedKeys = ['tutorStyle', 'quizWrongImportMode', 'openWorkbenchOnStart']
+  const allowedKeys = ['tutorStyle', 'quizWrongImportMode', 'openWorkbenchOnStart', 'ttsConfig']
   const keys = Object.keys(patch).filter((k) => patch[k] !== undefined)
   if (keys.length === 0) {
-    throw new WorkbenchError('INVALID_INPUT', '至少提供一个偏好字段（tutorStyle / quizWrongImportMode / openWorkbenchOnStart）', 400)
+    throw new WorkbenchError('INVALID_INPUT', '至少提供一个偏好字段（tutorStyle / quizWrongImportMode / openWorkbenchOnStart / ttsConfig）', 400)
   }
   for (const k of keys) {
     if (!allowedKeys.includes(k)) {
@@ -237,15 +243,19 @@ export async function updatePreferences(root, patch) {
   if (patch.openWorkbenchOnStart !== undefined && typeof patch.openWorkbenchOnStart !== 'boolean') {
     throw new WorkbenchError('INVALID_INPUT', 'openWorkbenchOnStart 必须为布尔值', 400)
   }
+  if (patch.ttsConfig !== undefined) {
+    normalizeTtsConfig(patch.ttsConfig)
+  }
 
   return mutateState(root, (state) => {
-    const current = getPreferences(state)
+    const current = getPreferences(state, { includeSecret: true })
     const next = {
       tutorStyle: patch.tutorStyle !== undefined ? patch.tutorStyle : current.tutorStyle,
       quizWrongImportMode: patch.quizWrongImportMode !== undefined ? patch.quizWrongImportMode : current.quizWrongImportMode,
       openWorkbenchOnStart: patch.openWorkbenchOnStart !== undefined ? patch.openWorkbenchOnStart : current.openWorkbenchOnStart,
+      ttsConfig: patch.ttsConfig !== undefined ? normalizeTtsConfig(patch.ttsConfig, current.ttsConfig) : current.ttsConfig,
     }
     state.preferences = next
-    return next
+    return { ...next, ttsConfig: redactTtsConfig(next.ttsConfig) }
   })
 }

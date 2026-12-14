@@ -9,17 +9,18 @@ import { createTempStudyDir } from './helpers/fixture.js'
 test('偏好设置默认值、原子读写与严格枚举校验', async () => {
   const { dir, cleanup } = await createTempStudyDir('zikao-pref-')
   try {
+    const defaultTts = { mode: 'browser', baseUrl: 'http://127.0.0.1:8880/v1', model: 'kokoro', voice: 'zf_xiaoxiao', apiKey: '', hasApiKey: false }
     const initial = getPreferences(await readState(dir))
-    assert.deepEqual(initial, { tutorStyle: 'direct', quizWrongImportMode: 'confirm', openWorkbenchOnStart: true })
+    assert.deepEqual(initial, { tutorStyle: 'direct', quizWrongImportMode: 'confirm', openWorkbenchOnStart: true, ttsConfig: defaultTts })
 
     const updated = await updatePreferences(dir, { tutorStyle: 'socratic' })
-    assert.deepEqual(updated, { tutorStyle: 'socratic', quizWrongImportMode: 'confirm', openWorkbenchOnStart: true })
+    assert.deepEqual(updated, { tutorStyle: 'socratic', quizWrongImportMode: 'confirm', openWorkbenchOnStart: true, ttsConfig: defaultTts })
 
     const updated2 = await updatePreferences(dir, { quizWrongImportMode: 'auto' })
-    assert.deepEqual(updated2, { tutorStyle: 'socratic', quizWrongImportMode: 'auto', openWorkbenchOnStart: true })
+    assert.deepEqual(updated2, { tutorStyle: 'socratic', quizWrongImportMode: 'auto', openWorkbenchOnStart: true, ttsConfig: defaultTts })
 
     const persisted = getPreferences(await readState(dir))
-    assert.deepEqual(persisted, { tutorStyle: 'socratic', quizWrongImportMode: 'auto', openWorkbenchOnStart: true })
+    assert.deepEqual(persisted, { tutorStyle: 'socratic', quizWrongImportMode: 'auto', openWorkbenchOnStart: true, ttsConfig: defaultTts })
 
     await assert.rejects(() => updatePreferences(dir, { tutorStyle: 'invalid' }), /tutorStyle/)
     await assert.rejects(() => updatePreferences(dir, { quizWrongImportMode: 'manual' }), /quizWrongImportMode/)

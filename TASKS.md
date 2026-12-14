@@ -297,3 +297,41 @@
 - [x] **M22.1 `npm run check && npm test` 全量通过（59/59）**
 - [x] **M22.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1（4 P0 + 10 P1 + 3 P2 全部清零）**
 - [x] **M22.3 独立纯净 DSH 沙盒实测（真题原卷导入开考、刷卡快捷键、卡片/错题行内编辑与删除，0 控制台错误）—— 待用户确认提交发布 `v1.5.0`**
+
+---
+
+# v1.6.0 任务清单（可选外置本地 TTS 真人朗读 + AI 整套仿真大卷）
+
+## Milestone 23：可选外置本地 TTS 引擎与安全代理
+
+- [x] **M23.1 扩展偏好设置支持 `ttsConfig` 与密钥脱敏（`src/core/state-store.js`）**
+  - 新增 `DEFAULT_PREFERENCES.ttsConfig`、`validateTtsBaseUrl`（仅放行本机回环 HTTP 与非内网 HTTPS，防 SSRF）、`redactTtsConfig`（屏蔽明文 `apiKey`，透传 `hasApiKey`）。
+- [x] **M23.2 实现外置 OpenAI 兼容 TTS 代理引擎（`src/core/tts-proxy.js`）**
+  - 实现 `synthesizeExternalSpeech`：原生 `fetch` 调用 `/audio/speech`，禁重定向、20s 超时、1500 字与 8 MB 响应体上限、可注入自定义 `fetchImpl` 便于单测。
+- [x] **M23.3 编写 M23 单元测试并通过（`tests/tts-proxy.test.mjs`）**
+
+---
+
+## Milestone 24：AI 整套仿真大卷（20 / 28 题两阶段分批生成）
+
+- [x] **M24.1 扩展 `src/core/quiz-engine.js` 支持 `full20` / `exam28` 预设与分批提示词构造**
+  - 新增 `QUIZ_PRESETS.full20`（20 题 / 90 分钟）与 `QUIZ_PRESETS.exam28`（28 题 / 150 分钟），支持 `countsOverride` + `avoidTopics` 分批生成与客观题选项集合校验。
+- [x] **M24.2 在 `src/api/routes.js` 实现两阶段分批组卷与 `POST /tts/speak` 路由，并升级 `package.json` 至 `1.6.0`**
+
+---
+
+## Milestone 25：v1.6.0 前端 UI 与集成测试
+
+- [x] **M25.1 升级前端朗读引擎与配置 UI（`src/client.js`）**
+  - `speakTextQueue` 自动支持 `external` 模式（分段请求 `/tts/speak` + `Audio` 播放 + 切卡/停止自动释放 Blob URL + 失败自动回退浏览器原生语音）；
+  - 「复盘与配置」新增可选「外置本地 TTS 真人朗读配置」面板（含 Kokoro-FastAPI / Edge-TTS / Fish-Speech 一键预设 + 「🔊 测试朗读」按钮）；
+  - 「模拟测验」新增 `full20` / `exam28` 大卷选项，答题页新增 **「💾 存入卷库」** 按钮。
+- [x] **M25.2 在 `tests/routes.test.mjs` 补充 v1.6.0 端到端集成测试（外置 TTS 代理、密钥脱敏、20 题两阶段分批组卷）并更新 `README.md`**
+
+---
+
+## Milestone 26：v1.6.0 全量验证、Codex 独立审查与沙盒实测
+
+- [x] **M26.1 `npm run check && npm test` 全量通过（64/64）**
+- [x] **M26.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1（2 P0 + 10 P1 + 2 P2 全部清零）**
+- [x] **M26.3 独立纯净 DSH 沙盒实测（外置 TTS 配置与回退、20/28 题大卷选项与存入卷库，0 控制台错误）—— 待用户确认提交发布 `v1.6.0`**

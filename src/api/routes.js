@@ -40,6 +40,7 @@ import {
   parseSubjectiveGradeJson,
   QUESTION_TYPES,
   QUIZ_HISTORY_REL_PATH,
+  QUIZ_PRESETS,
   QUIZ_SOURCES,
   readQuizHistory,
   renderPrintableQuizHtml,
@@ -48,6 +49,7 @@ import {
 } from '../core/quiz-engine.js'
 import { assertStrictDate, computeTodaySummary, formatLocalDate } from '../core/schedule.js'
 import { getPreferences, readState, recordFocusSession, setOvertimeMode, toggleBlockCheckin, updatePreferences } from '../core/state-store.js'
+import { normalizeTtsConfig, synthesizeExternalSpeech } from '../core/tts-proxy.js'
 import { resolveSafePath, WorkbenchError } from '../core/workspace.js'
 
 export const API_BASE = '/api/zikao-workbench'
@@ -1040,33 +1042,94 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           }
         }
 
-        const built = buildAiQuizPrompts({
-          source,
-          course,
-          preset,
-          tutorStyle,
-          weakestTopics,
-          kbDoc,
-          sampleCards,
-        })
+        const presetObj = Object.hasOwn(QUIZ_PRESETS, preset) ? QUIZ_PRESETS[preset] : null
+        let items = []
+        let paperTitle = ''
+        let modelName = ''
 
-        const llmRes = await invokeHostLlm(ctx, {
-          systemPrompt: built.systemPrompt,
-          userPrompt: built.userPrompt,
-          maxTokens: 3500,
-        })
-        const items = parseAiQuizJson(llmRes.text, { defaultTag: kbDoc?.title || course.name, preset: built.preset })
+        if (presetObj && presetObj.batched) {
+          // v1.6.0: 20/28 题仿真大卷自动两阶段分批生成（先客观题，再避开已出考点生成主观题）
+          const objCounts = { single: presetObj.counts.single, multiple: presetObj.counts.multiple, term: 0, short: 0 }
+          const subjCounts = { single: 0, multiple: 0, term: presetObj.counts.term, short: presetObj.counts.short }
+          const builtObj = buildAiQuizPrompts({
+            source,
+            course,
+            preset,
+            tutorStyle,
+            weakestTopics,
+            kbDoc,
+            sampleCards,
+            countsOverride: objCounts,
+          })
+          const objRes = await invokeHostLlm(ctx, {
+            systemPrompt: builtObj.systemPrompt,
+            userPrompt: builtObj.userPrompt,
+            maxTokens: 5000,
+          })
+          const objItems = parseAiQuizJson(objRes.text, {
+            defaultTag: kbDoc?.title || course.name,
+            expectedCounts: objCounts,
+            enforceDefaultScores: true,
+          })
+
+          const coveredTopics = [...new Set(objItems.map((it) => it.tag).filter(Boolean))]
+          const builtSubj = buildAiQuizPrompts({
+            source,
+            course,
+            preset,
+            tutorStyle,
+            weakestTopics,
+            kbDoc,
+            sampleCards,
+            countsOverride: subjCounts,
+            avoidTopics: coveredTopics,
+          })
+          const subjRes = await invokeHostLlm(ctx, {
+            systemPrompt: builtSubj.systemPrompt,
+            userPrompt: builtSubj.userPrompt,
+            maxTokens: 4500,
+          })
+          const subjItems = parseAiQuizJson(subjRes.text, {
+            defaultTag: kbDoc?.title || course.name,
+            expectedCounts: subjCounts,
+            enforceDefaultScores: true,
+          })
+
+          items = [...objItems, ...subjItems].map((it, idx) => ({ ...it, id: `q_${idx + 1}` }))
+          paperTitle = builtObj.title
+          modelName = objRes.model || subjRes.model || ''
+        } else {
+          const built = buildAiQuizPrompts({
+            source,
+            course,
+            preset,
+            tutorStyle,
+            weakestTopics,
+            kbDoc,
+            sampleCards,
+          })
+          const llmRes = await invokeHostLlm(ctx, {
+            systemPrompt: built.systemPrompt,
+            userPrompt: built.userPrompt,
+            maxTokens: 3500,
+          })
+          items = parseAiQuizJson(llmRes.text, { defaultTag: kbDoc?.title || course.name, preset: built.preset })
+          paperTitle = built.title
+          modelName = llmRes.model
+        }
+
         const paper = {
           paperId: `paper_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          title: built.title,
+          title: paperTitle,
           source,
           courseCode: course.code,
           courseName: course.name,
+          ...(presetObj?.durationMinutes ? { durationMinutes: presetObj.durationMinutes } : {}),
           createdAt: new Date().toISOString(),
           totalScore: roundHalfScore(items.reduce((sum, it) => sum + it.score, 0)),
           items,
         }
-        return ok({ paper, model: llmRes.model, tutorStyle })
+        return ok({ paper, model: modelName, tutorStyle })
       },
     },
     {
@@ -1617,6 +1680,35 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           expectedFingerprint: typeof body.expectedFingerprint === 'string' ? body.expectedFingerprint : '',
         })
         return ok(res)
+      },
+    },
+    {
+      path: `${API_BASE}/tts/speak`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const body = await readJsonBody(request)
+        const state = await readState(root)
+        const savedTts = getPreferences(state, { includeSecret: true }).ttsConfig
+        const effectiveConfig = body.overrideConfig !== undefined
+          ? normalizeTtsConfig(body.overrideConfig, savedTts)
+          : savedTts
+        if (effectiveConfig.mode !== 'external' && body.overrideConfig === undefined) {
+          throw new WorkbenchError('TTS_EXTERNAL_DISABLED', '当前未启用外置 TTS 服务，请在「复盘与配置」中开启', 400)
+        }
+        const speed = body.speed === undefined ? 1.0 : body.speed
+        const { audioBuffer, contentType } = await synthesizeExternalSpeech(effectiveConfig, {
+          text: body.text,
+          speed,
+        })
+        return new Response(audioBuffer, {
+          status: 200,
+          headers: {
+            'content-type': contentType,
+            'cache-control': 'no-store',
+          },
+        })
       },
     },
   ]
