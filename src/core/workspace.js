@@ -128,7 +128,7 @@ export function assertSafeStudyDir(root, relPath, label = '学习目录') {
 /**
  * 按优先级定位学习区根目录：
  * 1. 显式传入的 config.root（若已显式指定但无效，直接报错，绝不静默回退到其他工作区）
- * 2. 环境变量 ZIKAO_WORKBENCH_ROOT（若已设置但无效，直接报错）
+ * 2. 环境变量 STUDY_WORKBENCH_ROOT（兼容旧名 ZIKAO_WORKBENCH_ROOT；若已设置但无效，直接报错）
  * 3. DSH 已注册工作区（兼容 workspaceRegistry / workspace / workspaces）
  */
 export function resolveWorkspaceRoot(ctx, config = {}) {
@@ -143,10 +143,17 @@ export function resolveWorkspaceRoot(ctx, config = {}) {
     return realpathSync(abs)
   }
 
-  if (process.env.ZIKAO_WORKBENCH_ROOT !== undefined && process.env.ZIKAO_WORKBENCH_ROOT !== '') {
-    const abs = resolve(process.env.ZIKAO_WORKBENCH_ROOT.trim())
+  const envName =
+    process.env.STUDY_WORKBENCH_ROOT !== undefined && process.env.STUDY_WORKBENCH_ROOT !== ''
+      ? 'STUDY_WORKBENCH_ROOT'
+      : process.env.ZIKAO_WORKBENCH_ROOT !== undefined && process.env.ZIKAO_WORKBENCH_ROOT !== ''
+        ? 'ZIKAO_WORKBENCH_ROOT'
+        : null
+  if (envName) {
+    const rawEnv = process.env[envName]
+    const abs = resolve(rawEnv.trim())
     if (!existsSync(abs) || !isDirectory(abs)) {
-      throw new WorkbenchError('WORKSPACE_NOT_FOUND', `环境变量 ZIKAO_WORKBENCH_ROOT 指向的目录不存在: ${process.env.ZIKAO_WORKBENCH_ROOT}`, 404)
+      throw new WorkbenchError('WORKSPACE_NOT_FOUND', `环境变量 ${envName} 指向的目录不存在: ${rawEnv}`, 404)
     }
     return realpathSync(abs)
   }
@@ -158,7 +165,7 @@ export function resolveWorkspaceRoot(ctx, config = {}) {
 
   throw new WorkbenchError(
     'WORKSPACE_NOT_FOUND',
-    '未定位到自考学习区根目录。请在插件配置中设置 config.root 或环境变量 ZIKAO_WORKBENCH_ROOT。',
+    '未定位到学习区根目录。请在插件配置中设置 config.root 或环境变量 STUDY_WORKBENCH_ROOT。',
     404,
   )
 }

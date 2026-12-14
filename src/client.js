@@ -1,6 +1,6 @@
 /**
  * 求索 · DSH Study（dsh-study-workbench）Client 面板
- * 严格与旧版 study-dashboard 隔离：NS=zikao-workbench / PANEL_ID=zikao-workbench / CSS 前缀 zw-
+ * 严格与旧版 study-dashboard 隔离：NS=study-workbench / PANEL_ID=study-workbench / CSS 前缀 zw-
  */
 window.__ModuleLoader__.load({
   id: 'dsh-study-workbench',
@@ -9,9 +9,9 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useRef, useCallback } = React
     const h = React.createElement
 
-    const NS = 'zikao-workbench'
-    const PANEL_ID = 'zikao-workbench'
-    const API = '/api/zikao-workbench'
+    const NS = 'study-workbench'
+    const PANEL_ID = 'study-workbench'
+    const API = '/api/study-workbench'
     const POMODORO_SEC = 25 * 60
 
     const zh = {
@@ -48,9 +48,9 @@ window.__ModuleLoader__.load({
     }
 
     function injectCss() {
-      if (document.querySelector('style[data-plugin-css="zikao-workbench/panel.css"]')) return
+      if (document.querySelector('style[data-plugin-css="study-workbench/panel.css"]')) return
       const style = document.createElement('style')
-      style.setAttribute('data-plugin-css', 'zikao-workbench/panel.css')
+      style.setAttribute('data-plugin-css', 'study-workbench/panel.css')
       style.textContent = `
         .zw-page, .zw-dock-wrap, .zw-toast {
           --zw-accent: #0A84FF;
@@ -552,12 +552,12 @@ window.__ModuleLoader__.load({
     ]
 
     const TTS_RATES = [0.8, 1.0, 1.25, 1.5]
-    const TTS_RATE_KEY = 'zikao-workbench:tts-rate'
+    const TTS_RATE_KEY = 'study-workbench:tts-rate'
     let ttsRunToken = 0
 
     function emitWorkbenchUpdated() {
       try {
-        window.dispatchEvent(new CustomEvent('zikao-workbench:updated'))
+        window.dispatchEvent(new CustomEvent('study-workbench:updated'))
       } catch {
         // ignore
       }
@@ -658,7 +658,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const TTS_VOICE_KEY = 'zikao-workbench:tts-voice'
+    const TTS_VOICE_KEY = 'study-workbench:tts-voice'
     const NOVELTY_VOICE_RE = /\b(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley|Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox)\b/i
 
     function loadSavedTtsVoice() {
@@ -3411,7 +3411,7 @@ window.__ModuleLoader__.load({
       return [...new Set(letters)].sort().join('')
     }
 
-    const QUIZ_DRAFT_KEY = 'zikao-workbench:quiz-draft'
+    const QUIZ_DRAFT_KEY = 'study-workbench:quiz-draft'
 
     function loadQuizDraft() {
       try {
@@ -6343,14 +6343,14 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         dockListeners.add(setSummary)
         if (dockListeners.size === 1) {
-          window.addEventListener('zikao-workbench:updated', onDockUpdated)
+          window.addEventListener('study-workbench:updated', onDockUpdated)
           document.addEventListener('visibilitychange', onDockVisible)
         }
         refreshDockSummary()
         return () => {
           dockListeners.delete(setSummary)
           if (!dockListeners.size) {
-            window.removeEventListener('zikao-workbench:updated', onDockUpdated)
+            window.removeEventListener('study-workbench:updated', onDockUpdated)
             document.removeEventListener('visibilitychange', onDockVisible)
           }
         }
@@ -6473,14 +6473,14 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'zikao-workbench: dictionaries')
+      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'study-workbench: dictionaries')
       ctx.effect(() => {
         injectCss()
         return () => {
-          const tag = document.querySelector('style[data-plugin-css="zikao-workbench/panel.css"]')
+          const tag = document.querySelector('style[data-plugin-css="study-workbench/panel.css"]')
           if (tag) tag.remove()
         }
-      }, 'zikao-workbench: css')
+      }, 'study-workbench: css')
 
       try {
         say = ctx.locale.bind(NS)
@@ -6512,7 +6512,7 @@ window.__ModuleLoader__.load({
 
       // 专注首页模式：新开 DSH 会话时温和自动进入学习工作台一次，绝不干扰用户后续切回对话页（解决 P1-05）
       ctx.effect(() => {
-        const AUTO_KEY = 'zikao-workbench:auto-opened'
+        const AUTO_KEY = 'study-workbench:auto-opened'
         let stopped = false
         let timerId = null
         let userInteracted = false
@@ -6565,7 +6565,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('pointerdown', onUserNav, { capture: true })
           window.removeEventListener('keydown', onUserNav, { capture: true })
         }
-      }, 'zikao-workbench: focus-home-auto-open')
+      }, 'study-workbench: focus-home-auto-open')
     }
 
     return { inject: ['slots', 'locale'], apply }

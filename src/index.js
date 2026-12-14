@@ -4,7 +4,7 @@ import { createMistake } from './core/mistakes-store.js'
 import { requireProfile } from './core/profile-store.js'
 import { resolveWorkspaceRoot } from './core/workspace.js'
 
-export const name = 'zikao-workbench'
+export const name = 'study-workbench'
 export const inject = ['connection']
 
 function registerOptionalTools(ctx, resolveRoot) {
@@ -22,13 +22,13 @@ function registerOptionalTools(ctx, resolveRoot) {
   }
 
   safeRegister({
-    name: 'zikao_get_overview',
+    name: 'study_get_overview',
     description: '读取学习工作台今日任务、周次、到期背诵卡与待复盘错题概览。',
     execute: async () => buildOverviewData(resolveRoot()),
   })
 
   safeRegister({
-    name: 'zikao_add_mistake',
+    name: 'study_add_mistake',
     description: '将批改后的错题结构化追加写入错题本.md。',
     execute: async (input) => {
       const root = resolveRoot()
@@ -38,7 +38,7 @@ function registerOptionalTools(ctx, resolveRoot) {
   })
 
   safeRegister({
-    name: 'zikao_add_card',
+    name: 'study_add_card',
     description: '新增一张单考点原子背诵卡并同步写入对应科目的背诵卡.md。',
     execute: async (input) => {
       const root = resolveRoot()
@@ -63,9 +63,9 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     return registerWorkbenchRoutes(ctx, resolveRoot)
-  }, 'zikao-workbench: routes')
+  }, 'study-workbench: routes')
 
   ctx.effect(() => {
     return registerOptionalTools(ctx, resolveRoot)
-  }, 'zikao-workbench: optional tools')
+  }, 'study-workbench: optional tools')
 }

@@ -36,8 +36,7 @@
     "./icon": "./icon.svg"
   },
   "bin": {
-    "study-workbench": "./bin/study-cli.mjs",
-    "zikao-workbench": "./bin/study-cli.mjs"
+    "study-workbench": "./bin/study-cli.mjs"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",

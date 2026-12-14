@@ -129,7 +129,7 @@ export function buildAssistantPrompt({
       '3. 教材口径展开要点（给采分关键词）；',
       '4. 真题常见考法与给分点；',
       '5. 易混点/常见坑。',
-      '讲完后请把它拆成 2~3 张「一卡只问 1 个知识点」的原子背诵卡，并用 zikao-workbench CLI（add-card）写入背诵卡。',
+      '讲完后请把它拆成 2~3 张「一卡只问 1 个知识点」的原子背诵卡，并用 study-workbench CLI（add-card）写入背诵卡。',
     ].join('\n')
   }
 
@@ -140,7 +140,7 @@ export function buildAssistantPrompt({
       `请按目标考试的真实题型，针对「${course.code} ${course.name}」当前进度出 3 道题（例如 2 道单选/多选 + 1 道名词解释或简答）：`,
       '- 一次只出题，先不要给答案，等我作答；',
       '- 我作答后，请严格按「采分点」逐条批改并指出漏答/错答点；',
-      '- 若我有错题，请调用 zikao-workbench CLI（add-mistake）帮我写入错题本（务必把完整原始题目与选项写入 originalQuestion 字段），并把易错考点拆成原子单卡（add-card）。',
+      '- 若我有错题，请调用 study-workbench CLI（add-mistake）帮我写入错题本（务必把完整原始题目与选项写入 originalQuestion 字段），并把易错考点拆成原子单卡（add-card）。',
     ].join('\n')
   }
 

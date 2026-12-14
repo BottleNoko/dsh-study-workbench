@@ -54,7 +54,7 @@ import { getPreferences, readState, recordFocusSession, setOvertimeMode, toggleB
 import { normalizeTtsConfig, synthesizeExternalSpeech } from '../core/tts-proxy.js'
 import { resolveSafePath, WorkbenchError } from '../core/workspace.js'
 
-export const API_BASE = '/api/zikao-workbench'
+export const API_BASE = '/api/study-workbench'
 const MAX_BODY_BYTES = 1024 * 1024 // 1 MB 请求体上限（解决 P1-15）
 
 function jsonResponse(payload, status = 200) {

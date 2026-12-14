@@ -14,7 +14,7 @@ async function runCli(args) {
   return JSON.parse(stdout)
 }
 
-test('zikao-cli overview, add-card, add-mistake and checkin end-to-end', async () => {
+test('study-cli overview, add-card, add-mistake and checkin end-to-end', async () => {
   const { dir, cleanup } = await createTempStudyDir()
   try {
     await initProfile(dir, { templateId: 'zhejiang-chinese-202704' })

@@ -71,7 +71,7 @@ npm run sandbox
 ```
 
 脚本会自动：
-1. 在 `.dsh-sandbox/` 初始化零多余插件的纯净 Profile `zikao-clean`；
+1. 在 `.dsh-sandbox/` 初始化零多余插件的纯净 Profile `study-clean`；
 2. 以 `link:` 方式挂载 `dsh-study-workbench`；
 3. 使用隔离学习区 `.sandbox-study/` 在 `http://127.0.0.1:3456` 启动 Web UI（控制台会打印带 token 的访问链接）。
 
@@ -95,15 +95,15 @@ dsh plugin --profile desktop add "file:/path/to/dsh-study-workbench"
 - **100% 本地优先**：所有学习计划、背诵卡、错题本、知识库与微课均保存在你指定的本地学习区目录内，全部路径经过 `resolveSafePath` 越界与符号链接拦截保护，采用原子写入 + 跨进程文件锁；
 - **零遥测、零强制外网**：核心学习功能仅调用 DSH 宿主内置大模型；可选的外置 TTS 语音代理默认关闭，开启后自带 SSRF 防护（拦截非回环内网地址与私网 DNS 解析）及密钥脱敏保护。
 
-在 DSH 插件配置中将 `config.root` 指向你的学习区根目录（或设置环境变量 `ZIKAO_WORKBENCH_ROOT`）：
+在 DSH 插件配置中将 `config.root` 指向你的学习区根目录（或设置环境变量 `STUDY_WORKBENCH_ROOT`）：
 
 ```yaml
-- id: zikao-workbench
+- id: study-workbench
   config:
     root: '/path/to/your-study-workspace'
 ```
 
-> 本插件与旧版 `@local/study-dashboard` 路由前缀（`/api/zikao-workbench/*`）、面板 ID、CSS 前缀（`zw-`）与状态目录（`.workbench/`）完全隔离，可和平并存。
+> 本插件与旧版 `@local/study-dashboard` 路由前缀（`/api/study-workbench/*`）、面板 ID、CSS 前缀（`zw-`）与状态目录（`.workbench/`）完全隔离，可和平并存。
 
 ---
 

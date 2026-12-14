@@ -1,4 +1,4 @@
 - insert:
-    - id: zikao-workbench
+    - id: study-workbench
       name: 'dsh-study-workbench'
       config: {}
