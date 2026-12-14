@@ -1,5 +1,6 @@
-import { inspectLlmService, invokeHostLlm } from '../core/ai-runner.js'
+import { inspectLlmService, invokeHostLlm, invokeHostVisionLlm } from '../core/ai-runner.js'
 import { batchCreateCards, createCard, getDueCards, loadAllCards, parseCardsMarkdown, submitCardReview } from '../core/cards-store.js'
+import { deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../core/kb-store.js'
 import { convertMistakeToCard, createMistake, loadMistakes, renderPrintableMistakesHtml, updateMistakeStatus } from '../core/mistakes-store.js'
 import { initProfile, readProfile, updateDeadlines, updateReviewEngine, updateWeeklySchedule } from '../core/profile-store.js'
 import { buildAssistantPrompt } from '../core/prompt-builder.js'
@@ -34,11 +35,11 @@ function fail(err) {
   )
 }
 
-async function readJsonBody(request) {
+async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
   try {
     const text = await request.text()
-    if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) {
-      throw new WorkbenchError('PAYLOAD_TOO_LARGE', '请求体超过 1 MB 上限', 413)
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new WorkbenchError('PAYLOAD_TOO_LARGE', `请求体超过 ${Math.round(maxBytes / (1024 * 1024))} MB 上限`, 413)
     }
     if (!text.trim()) return {}
     const parsed = JSON.parse(text)
@@ -501,6 +502,216 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           items,
           model: llmRes.model,
         })
+      },
+    },
+    {
+      path: `${API_BASE}/kb/docs`,
+      methods: ['GET'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const url = new URL(request.url, 'http://localhost')
+        const course = url.searchParams.get('course') || ''
+        const q = url.searchParams.get('q') || ''
+        const data = await listKbDocs(root, profile, { course, q })
+        return ok(data)
+      },
+    },
+    {
+      path: `${API_BASE}/kb/doc`,
+      methods: ['GET'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const url = new URL(request.url, 'http://localhost')
+        const docId = url.searchParams.get('docId') || ''
+        const doc = await readKbDoc(root, profile, docId)
+        return ok({ doc })
+      },
+    },
+    {
+      path: `${API_BASE}/kb/save`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const doc = await saveKbDoc(root, profile, body)
+        return ok({ doc }, 201)
+      },
+    },
+    {
+      path: `${API_BASE}/kb/delete`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const res = await deleteKbDoc(root, profile, body.docId)
+        return ok(res)
+      },
+    },
+    {
+      path: `${API_BASE}/kb/ocr-import`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        // 多张书页照片上限 16 MB
+        const body = await readJsonBody(request, 16 * 1024 * 1024)
+        const courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
+        const title = typeof body.title === 'string' ? body.title.trim() : ''
+        const images = Array.isArray(body.images) ? body.images : []
+        const sourceType = body.sourceType === 'pdf' ? 'pdf' : 'image'
+        if (!title) throw new WorkbenchError('INVALID_INPUT', '请填写章节或资料标题', 400)
+        if (images.length === 0 || images.length > 8) {
+          throw new WorkbenchError('INVALID_INPUT', '请上传 1..8 张书页照片或扫描页图', 400)
+        }
+
+        const llmRes = await invokeHostVisionLlm(ctx, {
+          images,
+          systemPrompt: '你是专业的教材文字识别与知识整理助手。请忠实提取图片中的教材文字，输出结构清晰的中文 Markdown，保留标题层级、核心概念加粗、列表与表格；去除无意义的页眉页码和水印；不要编造图片中不存在的内容，不要输出多余寒暄。',
+          userPrompt: `请按页码顺序完整识别这 ${images.length} 张教材/讲义图片中的正文内容，整理为一份干净的 Markdown 学习资料（标题：${title}）。`,
+          maxTokens: 4000,
+        })
+
+        const cleaned = llmRes.text.replace(/^```(?:markdown)?\s*/i, '').replace(/\s*```$/i, '').trim()
+        const doc = await saveKbDoc(root, profile, {
+          courseCode,
+          title,
+          content: cleaned,
+          sourceType,
+          tags: [sourceType === 'pdf' ? '扫描PDF识图' : '拍照识图'],
+        })
+        return ok({ doc, model: llmRes.model }, 201)
+      },
+    },
+    {
+      path: `${API_BASE}/kb/refine-and-save`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
+        const title = typeof body.title === 'string' ? body.title.trim() : ''
+        const rawText = typeof body.rawText === 'string' ? body.rawText.trim() : ''
+        const sourceType = ['image', 'pdf', 'text'].includes(body.sourceType) ? body.sourceType : 'image'
+        const useAiRefine = body.useAiRefine !== false
+
+        if (!title) throw new WorkbenchError('INVALID_INPUT', '请填写章节或资料标题', 400)
+        if (!rawText || rawText.length > 200_000) {
+          throw new WorkbenchError('INVALID_INPUT', '识别文本不能为空且不超过 200,000 字', 400)
+        }
+
+        let finalContent = rawText
+        let refined = false
+        let model = ''
+        if (useAiRefine) {
+          try {
+            const llmRes = await invokeHostLlm(ctx, {
+              systemPrompt: '你是专业的教材文字校对与知识整理助手。下面是一段由 OCR 从书页照片或扫描 PDF 提取的原始文字，可能包含少量错别字、断行错乱或页眉页码。请忠实原文进行错字校正、段落合并与 Markdown 结构排版（保留标题层级、加粗核心术语），绝不编造原文没有的内容，不要输出多余寒暄。',
+              userPrompt: `请校对并整理这份教材资料（标题：${title}）：\n\n${rawText.slice(0, 16000)}`,
+              maxTokens: 4000,
+            })
+            finalContent = llmRes.text.replace(/^```(?:markdown)?\s*/i, '').replace(/\s*```$/i, '').trim()
+            refined = true
+            model = llmRes.model
+          } catch {
+            // AI 校对不可用时优雅保留原始 OCR 文本入库，绝不丢数据
+          }
+        }
+
+        const doc = await saveKbDoc(root, profile, {
+          courseCode,
+          title,
+          content: finalContent,
+          sourceType,
+          tags: [sourceType === 'pdf' ? '扫描PDF' : sourceType === 'image' ? '拍照OCR' : '文本导入'],
+        })
+        return ok({ doc, refined, model }, 201)
+      },
+    },
+    {
+      path: `${API_BASE}/kb/ai-action`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const doc = await readKbDoc(root, profile, body.docId)
+        const action = body.action
+        const excerpt = doc.content.slice(0, 14000)
+
+        if (action === 'summarize') {
+          const llmRes = await invokeHostLlm(ctx, {
+            systemPrompt: '你是专业的考试辅导老师。请严格依据用户提供的本地教材原文，提炼结构化的考纲框架、核心采分点关键词与易混坑点，不要脱离原文编造。',
+            userPrompt: `请基于以下教材资料《${doc.title}》，按「①一句话主干框架 ②分条核心采分点（加粗关键词） ③高频易混点与防坑提醒」输出精炼总结：\n\n${excerpt}`,
+          })
+          return ok({ action, docId: doc.docId, summary: llmRes.text, model: llmRes.model })
+        }
+
+        if (action === 'split_cards') {
+          if (!doc.courseCode) {
+            throw new WorkbenchError('INVALID_INPUT', '该资料未绑定科目代码，无法直接写入背诵卡', 400)
+          }
+          const today = computeTodaySummary(profile, await readState(root), formatLocalDate())
+          const userPrompt = buildAssistantPrompt({
+            action: 'split_to_cards',
+            profile,
+            today,
+            courseCode: doc.courseCode,
+            sourceText: excerpt,
+          })
+          const llmRes = await invokeHostLlm(ctx, {
+            systemPrompt: '你是专业的备考助教。严格按 `## 标签` + `Q: ...` + `A: ...` 输出一卡只问一个知识点的原子背诵卡，不输出多余寒暄。',
+            userPrompt,
+          })
+          const cleaned = llmRes.text.replace(/^```(?:markdown)?\s*/i, '').replace(/\s*```$/i, '').trim()
+          const imported = await batchCreateCards(root, profile, {
+            courseCode: doc.courseCode,
+            defaultTag: doc.title,
+            rawText: cleaned,
+          })
+          return ok({ action, docId: doc.docId, ...imported, model: llmRes.model }, 201)
+        }
+
+        if (action === 'quiz') {
+          const llmRes = await invokeHostLlm(ctx, {
+            systemPrompt: '你是专业的考试命题老师。严格依据提供的教材原文出 3 道练习题（例如 2 道选择 + 1 道简答/名解），严格只输出合法 JSON 对象，不输出任何寒暄。',
+            userPrompt: [
+              `请严格依据下面这份教材资料《${doc.title}》，命制 3 道高质量自测题（不要脱离原文编造）：`,
+              excerpt,
+              '',
+              '严格只输出如下 JSON 格式：',
+              '{"items":[{"title":"第 1 题（题型）","question":"完整题干与选项（换行用 \\n）","answer":"标准答案","explanation":"依据原文的采分点解析"}]}',
+            ].join('\n'),
+            maxTokens: 2500,
+          })
+          let items = []
+          const match = llmRes.text.match(/\{[\s\S]*\}/)
+          if (match) {
+            try {
+              const parsed = JSON.parse(match[0])
+              if (Array.isArray(parsed.items)) {
+                items = parsed.items
+                  .filter((it) => it && typeof it.question === 'string' && it.question.trim())
+                  .map((it, idx) => ({
+                    title: String(it.title || `自测题 ${idx + 1}`).trim(),
+                    question: String(it.question).trim(),
+                    answer: String(it.answer || '').trim(),
+                    explanation: String(it.explanation || '').trim(),
+                  }))
+              }
+            } catch {
+              // fallback
+            }
+          }
+          if (items.length === 0) items = [{ title: '本节自测题', question: llmRes.text, answer: '', explanation: '' }]
+          return ok({ action, docId: doc.docId, items, model: llmRes.model })
+        }
+
+        throw new WorkbenchError('INVALID_ACTION', `不支持的知识库 AI 动作: ${action}`, 400)
       },
     },
   ]

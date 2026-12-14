@@ -15,20 +15,22 @@ window.__ModuleLoader__.load({
     const POMODORO_SEC = 25 * 60
 
     const zh = {
-      panel: '自考工作台',
-      title: '自考工作台',
+      panel: '学习工作台',
+      title: '学习工作台',
       tabToday: '今日驾驶舱',
       tabCards: '卡片复习',
       tabMistakes: '错题本',
+      tabKb: '本地知识库',
       tabPlan: '考期与配置',
       refresh: '刷新',
     }
     const en = {
-      panel: 'Zikao',
-      title: 'Zikao Workbench',
+      panel: 'Study',
+      title: 'Study Workbench',
       tabToday: 'Today',
-      tabCards: 'SM-2 Cards',
+      tabCards: 'Cards',
       tabMistakes: 'Mistakes',
+      tabKb: 'Knowledge Base',
       tabPlan: 'Plan & Config',
       refresh: 'Refresh',
     }
@@ -1131,6 +1133,535 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function loadExternalScript(src, globalName) {
+      if (globalName && window[globalName]) return Promise.resolve(window[globalName])
+      return new Promise((resolve, reject) => {
+        const existing = document.querySelector(`script[src="${src}"]`)
+        if (existing) {
+          existing.addEventListener('load', () => resolve(window[globalName]))
+          existing.addEventListener('error', () => reject(new Error(`脚本加载失败: ${src}`)))
+          return
+        }
+        const s = document.createElement('script')
+        s.src = src
+        s.async = true
+        s.onload = () => resolve(window[globalName])
+        s.onerror = () => reject(new Error(`脚本加载失败: ${src}`))
+        document.head.appendChild(s)
+      })
+    }
+
+    async function compressImageFileToDataUrl(file, maxWidth = 1600) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('读取图片失败'))
+        reader.onload = () => {
+          const img = new Image()
+          img.onerror = () => resolve(String(reader.result))
+          img.onload = () => {
+            const scale = img.width > maxWidth ? maxWidth / img.width : 1
+            const w = Math.round(img.width * scale)
+            const hPx = Math.round(img.height * scale)
+            const canvas = document.createElement('canvas')
+            canvas.width = w
+            canvas.height = hPx
+            const ctx2d = canvas.getContext('2d')
+            ctx2d.drawImage(img, 0, 0, w, hPx)
+            resolve(canvas.toDataURL('image/jpeg', 0.86))
+          }
+          img.src = String(reader.result)
+        }
+        reader.readAsDataURL(file)
+      })
+    }
+
+    async function renderPdfPagesToImages(file, startPage, endPage, onProgress) {
+      const pdfjsLib = await loadExternalScript('https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'pdfjsLib')
+      if (!pdfjsLib) throw new Error('无法加载 pdf.js（请检查网络）')
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'
+      const buf = await file.arrayBuffer()
+      const pdf = await pdfjsLib.getDocument({ data: buf }).promise
+      const from = Math.max(1, Math.min(pdf.numPages, Number(startPage) || 1))
+      const to = Math.max(from, Math.min(pdf.numPages, Number(endPage) || Math.min(pdf.numPages, from + 4)))
+      const pages = []
+      for (let p = from; p <= to; p += 1) {
+        onProgress(`正在渲染 PDF 第 ${p} / ${to} 页（共 ${pdf.numPages} 页）…`)
+        const page = await pdf.getPage(p)
+        const viewport = page.getViewport({ scale: 1.8 })
+        const canvas = document.createElement('canvas')
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise
+        pages.push(canvas.toDataURL('image/jpeg', 0.86))
+      }
+      return pages
+    }
+
+    async function runBrowserOcr(imageDataUrls, onProgress) {
+      onProgress('正在加载跨平台浏览器 OCR 引擎（首次使用会自动缓存中文识别包）…')
+      const Tesseract = await loadExternalScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js', 'Tesseract')
+      if (!Tesseract) throw new Error('无法加载 Tesseract.js（请检查网络）')
+      const worker = await Tesseract.createWorker('chi_sim+eng', 1, {
+        logger: (m) => {
+          if (m && m.status === 'recognizing text' && typeof m.progress === 'number') {
+            onProgress(`OCR 识别中：${Math.round(m.progress * 100)}%`)
+          }
+        },
+      })
+      try {
+        const chunks = []
+        for (let i = 0; i < imageDataUrls.length; i += 1) {
+          onProgress(`正在离线识别第 ${i + 1} / ${imageDataUrls.length} 页…`)
+          const res = await worker.recognize(imageDataUrls[i])
+          const txt = String(res?.data?.text || '').trim()
+          if (txt) chunks.push(`<!-- 第 ${i + 1} 页 -->\n${txt}`)
+        }
+        return chunks.join('\n\n')
+      } finally {
+        await worker.terminate()
+      }
+    }
+
+    function KnowledgeBaseTab({ courses, refreshTick, onNotify, onOverviewChanged }) {
+      const [courseFilter, setCourseFilter] = useState('')
+      const [keyword, setKeyword] = useState('')
+      const [docs, setDocs] = useState([])
+      const [loading, setLoading] = useState(true)
+      const [busy, setBusy] = useState(false)
+      const [progressMsg, setProgressMsg] = useState('')
+
+      // 导入状态
+      const [showImport, setShowImport] = useState(false)
+      const [impCourse, setImpCourse] = useState(courses?.[0]?.code || '')
+      const [impTitle, setImpTitle] = useState('')
+      const [impMode, setImpMode] = useState('ocr_ai') // ocr_ai | vision | text
+      const [impImages, setImpImages] = useState([])
+      const [impPdfFile, setImpPdfFile] = useState(null)
+      const [pdfStart, setPdfStart] = useState('1')
+      const [pdfEnd, setPdfEnd] = useState('5')
+      const [impText, setImpText] = useState('')
+
+      // 阅读 / 编辑 / AI 动作状态
+      const [activeDoc, setActiveDoc] = useState(null)
+      const [editMode, setEditMode] = useState(false)
+      const [editContent, setEditContent] = useState('')
+      const [aiOutput, setAiOutput] = useState(null)
+
+      const fetchDocs = useCallback(async () => {
+        setLoading(true)
+        try {
+          const qs = new URLSearchParams()
+          if (courseFilter) qs.set('course', courseFilter)
+          if (keyword.trim()) qs.set('q', keyword.trim())
+          const res = await apiFetch(`/kb/docs?${qs.toString()}`)
+          setDocs(res.items || [])
+        } catch (err) {
+          onNotify(`加载知识库失败：${err.message}`)
+        } finally {
+          setLoading(false)
+        }
+      }, [courseFilter, keyword, onNotify])
+
+      useEffect(() => {
+        fetchDocs()
+      }, [fetchDocs, refreshTick])
+
+      async function openDoc(docId) {
+        setBusy(true)
+        setAiOutput(null)
+        setEditMode(false)
+        try {
+          const res = await apiFetch(`/kb/doc?docId=${encodeURIComponent(docId)}`)
+          setActiveDoc(res.doc)
+          setEditContent(res.doc.content)
+        } catch (err) {
+          onNotify(`打开文档失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleFileSelect(files) {
+        const list = Array.from(files || [])
+        if (list.length === 0) return
+        const first = list[0]
+        if (!impTitle.trim() && first.name) {
+          setImpTitle(first.name.replace(/\.[^.]+$/, ''))
+        }
+        if (first.type === 'application/pdf' || first.name.toLowerCase().endsWith('.pdf')) {
+          setImpPdfFile(first)
+          setImpImages([])
+          onNotify(`已选择 PDF：${first.name}，请设置页码范围后点击导入`)
+          return
+        }
+        if (first.name.toLowerCase().endsWith('.md') || first.name.toLowerCase().endsWith('.txt') || first.type.startsWith('text/')) {
+          const text = await first.text()
+          setImpText(text)
+          setImpMode('text')
+          setImpPdfFile(null)
+          setImpImages([])
+          onNotify(`已读取文本文件：${first.name}（${text.length} 字）`)
+          return
+        }
+        const imgs = []
+        for (const f of list.slice(0, 8)) {
+          if (f.type.startsWith('image/')) {
+            imgs.push(await compressImageFileToDataUrl(f))
+          }
+        }
+        setImpPdfFile(null)
+        setImpImages((prev) => [...prev, ...imgs].slice(0, 8))
+        onNotify(`已添加 ${imgs.length} 张书页照片`)
+      }
+
+      async function handlePasteImage(e) {
+        const items = Array.from(e.clipboardData?.items || [])
+        const imgFiles = items.filter((it) => it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean)
+        if (imgFiles.length > 0) {
+          e.preventDefault()
+          await handleFileSelect(imgFiles)
+        }
+      }
+
+      async function handleSubmitImport(e) {
+        e.preventDefault()
+        if (!impTitle.trim()) {
+          onNotify('请先填写章节或资料标题')
+          return
+        }
+        setBusy(true)
+        setProgressMsg('')
+        try {
+          if (impMode === 'text') {
+            if (!impText.trim()) throw new Error('请先拖入 .md/.txt 文件或粘贴正文内容')
+            const res = await apiFetch('/kb/save', {
+              method: 'POST',
+              body: JSON.stringify({ courseCode: impCourse, title: impTitle.trim(), content: impText.trim(), sourceType: 'text' }),
+            })
+            onNotify(`已保存到本地知识库：${res.doc.relPath}`)
+            setActiveDoc(res.doc)
+            setEditContent(res.doc.content)
+          } else {
+            let pages = impImages
+            let srcType = 'image'
+            if (impPdfFile) {
+              srcType = 'pdf'
+              pages = await renderPdfPagesToImages(impPdfFile, pdfStart, pdfEnd, setProgressMsg)
+            }
+            if (pages.length === 0) throw new Error('请先选择书页照片、粘贴截图或选择扫描 PDF')
+
+            if (impMode === 'vision') {
+              setProgressMsg('正在调用 DSH 视觉模型直接识图…')
+              const res = await apiFetch('/kb/ocr-import', {
+                method: 'POST',
+                body: JSON.stringify({ courseCode: impCourse, title: impTitle.trim(), images: pages, sourceType: srcType }),
+              })
+              onNotify(`AI 视觉识图完成并存入知识库：${res.doc.relPath}`)
+              setActiveDoc(res.doc)
+              setEditContent(res.doc.content)
+            } else {
+              const ocrText = await runBrowserOcr(pages, setProgressMsg)
+              if (!ocrText.trim()) throw new Error('未从图片中识别出文字，请确保照片清晰正向')
+              setProgressMsg('正在调用 DSH 内置 AI 自动校对错别字并整理 Markdown…')
+              const res = await apiFetch('/kb/refine-and-save', {
+                method: 'POST',
+                body: JSON.stringify({
+                  courseCode: impCourse,
+                  title: impTitle.trim(),
+                  rawText: ocrText,
+                  sourceType: srcType,
+                  useAiRefine: true,
+                }),
+              })
+              onNotify(res.refined ? `OCR 识别 + AI 校对入库成功：${res.doc.relPath}` : `OCR 识别入库成功：${res.doc.relPath}`)
+              setActiveDoc(res.doc)
+              setEditContent(res.doc.content)
+            }
+          }
+          setImpTitle('')
+          setImpImages([])
+          setImpPdfFile(null)
+          setImpText('')
+          setShowImport(false)
+          await fetchDocs()
+        } catch (err) {
+          onNotify(`导入失败：${err.message}`)
+        } finally {
+          setBusy(false)
+          setProgressMsg('')
+        }
+      }
+
+      async function handleSaveEdit() {
+        if (!activeDoc) return
+        setBusy(true)
+        try {
+          const res = await apiFetch('/kb/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              docId: activeDoc.docId,
+              courseCode: activeDoc.courseCode,
+              title: activeDoc.title,
+              content: editContent,
+              sourceType: activeDoc.sourceType,
+              tags: activeDoc.tags,
+            }),
+          })
+          setActiveDoc(res.doc)
+          setEditMode(false)
+          onNotify('知识库文档已保存')
+          await fetchDocs()
+        } catch (err) {
+          onNotify(`保存失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleDeleteDoc(docId) {
+        setBusy(true)
+        try {
+          await apiFetch('/kb/delete', { method: 'POST', body: JSON.stringify({ docId }) })
+          if (activeDoc?.docId === docId) setActiveDoc(null)
+          onNotify('已删除知识库文档')
+          await fetchDocs()
+        } catch (err) {
+          onNotify(`删除失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleKbAiAction(action) {
+        if (!activeDoc) return
+        setBusy(true)
+        setAiOutput(null)
+        try {
+          const res = await apiFetch('/kb/ai-action', {
+            method: 'POST',
+            body: JSON.stringify({ docId: activeDoc.docId, action }),
+          })
+          if (action === 'split_cards') {
+            onNotify(`已从《${activeDoc.title}》拆出 ${res.addedCount} 张原子背诵卡入库（跳过重复 ${res.skippedCount} 张）`)
+            await onOverviewChanged()
+          } else {
+            setAiOutput(res)
+            onNotify(action === 'summarize' ? '已提炼本节核心采分点框架' : '已基于本节原文生成 3 道自测题')
+          }
+        } catch (err) {
+          onNotify(`AI 处理失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h(
+        'div',
+        { onPaste: showImport ? handlePasteImage : undefined },
+        h(
+          'div',
+          { className: 'zw-card' },
+          h(
+            'div',
+            { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 8 } },
+            h('span', { style: { fontWeight: 600, fontSize: 14 } }, `本地知识库（共 ${docs.length} 份 Markdown 资料 · 存放在 06-资料/）`),
+            h('button', { className: 'zw-btn zw-btn-primary', onClick: () => setShowImport((v) => !v) }, showImport ? '收起导入' : '+ 导入教材 / 拍照识图'),
+          ),
+          h(
+            'div',
+            { className: 'zw-row' },
+            h(
+              'select',
+              { className: 'zw-input', value: courseFilter, onChange: (e) => setCourseFilter(e.target.value) },
+              h('option', { value: '' }, '全部科目'),
+              (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+            ),
+            h('input', {
+              className: 'zw-input',
+              placeholder: '全文关键词搜索本地知识库（如：鲍姆嘉通、风雅颂）…',
+              value: keyword,
+              onChange: (e) => setKeyword(e.target.value),
+              style: { flex: 1, minWidth: 200 },
+            }),
+          ),
+        ),
+        showImport
+          ? h(
+              'form',
+              { className: 'zw-card', onSubmit: handleSubmitImport },
+              h('div', { className: 'zw-card-title' }, '导入教材到本地知识库（支持照片、扫描 PDF、MD/TXT，全平台通用）'),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: impCourse, onChange: (e) => setImpCourse(e.target.value) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                  h('option', { value: '' }, '通用资料'),
+                ),
+                h('input', { className: 'zw-input', placeholder: '章节标题（如：第一章·美学学科的确立）', value: impTitle, onChange: (e) => setImpTitle(e.target.value), style: { flex: 1 } }),
+              ),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 10 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: impMode, onChange: (e) => setImpMode(e.target.value) },
+                  h('option', { value: 'ocr_ai' }, '推荐：全平台离线 OCR + AI 自动校对排版（Win/Mac 通吃）'),
+                  h('option', { value: 'vision' }, '实验：DSH 视觉模型直接看图'),
+                  h('option', { value: 'text' }, '纯文本 / Markdown 直接归档'),
+                ),
+              ),
+              impMode === 'text'
+                ? h('textarea', {
+                    className: 'zw-textarea',
+                    rows: 6,
+                    placeholder: '粘贴教材/笔记正文，或点击下方选择 .md / .txt 文件…',
+                    value: impText,
+                    onChange: (e) => setImpText(e.target.value),
+                    style: { marginBottom: 8 },
+                  })
+                : null,
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 10 } },
+                h('input', {
+                  type: 'file',
+                  multiple: true,
+                  accept: 'image/*,.pdf,.md,.txt',
+                  onChange: (e) => handleFileSelect(e.target.files),
+                }),
+                h('span', { className: 'zw-sub' }, '提示：也可以直接按 Ctrl+V / Cmd+V 粘贴书页截图（最多 8 张）'),
+              ),
+              impPdfFile
+                ? h(
+                    'div',
+                    { className: 'zw-row', style: { marginBottom: 10 } },
+                    h('span', { className: 'zw-pill' }, `PDF：${impPdfFile.name}`),
+                    h('span', { className: 'zw-sub' }, '识别页码：第'),
+                    h('input', { className: 'zw-input', type: 'number', min: 1, value: pdfStart, onChange: (e) => setPdfStart(e.target.value), style: { width: 64 } }),
+                    h('span', { className: 'zw-sub' }, '页 到 第'),
+                    h('input', { className: 'zw-input', type: 'number', min: 1, value: pdfEnd, onChange: (e) => setPdfEnd(e.target.value), style: { width: 64 } }),
+                    h('span', { className: 'zw-sub' }, '页（建议单次 ≤ 8 页）'),
+                  )
+                : null,
+              impImages.length > 0
+                ? h(
+                    'div',
+                    { className: 'zw-row', style: { marginBottom: 10 } },
+                    impImages.map((src, idx) =>
+                      h('img', {
+                        key: idx,
+                        src,
+                        style: { width: 68, height: 68, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(128,128,128,0.3)' },
+                      }),
+                    ),
+                    h('button', { className: 'zw-btn', type: 'button', onClick: () => setImpImages([]) }, '清空图片'),
+                  )
+                : null,
+              progressMsg ? h('div', { className: 'zw-sub', style: { color: '#4f46e5', fontWeight: 600, marginBottom: 8 } }, progressMsg) : null,
+              h('button', { className: 'zw-btn zw-btn-primary', type: 'submit', disabled: busy }, busy ? '正在识别并写入知识库…' : '开始识别并存入本地知识库'),
+            )
+          : null,
+        activeDoc
+          ? h(
+              'div',
+              { className: 'zw-card' },
+              h(
+                'div',
+                { className: 'zw-card-title' },
+                h('span', null, `📖 ${activeDoc.title}`),
+                h(
+                  'div',
+                  { className: 'zw-row' },
+                  h('button', { className: 'zw-btn', onClick: () => setEditMode((v) => !v) }, editMode ? '取消编辑' : '编辑原文'),
+                  h('button', { className: 'zw-btn', onClick: () => { setActiveDoc(null); setAiOutput(null) } }, '返回列表'),
+                ),
+              ),
+              h('div', { className: 'zw-sub', style: { marginBottom: 10 } }, `本地文件：${activeDoc.relPath} · ${activeDoc.charCount} 字`),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 12 } },
+                h('button', { className: 'zw-btn zw-btn-primary', disabled: busy, onClick: () => handleKbAiAction('summarize') }, busy ? '处理中…' : 'AI 提炼采分点框架'),
+                h('button', { className: 'zw-btn zw-btn-primary', disabled: busy, onClick: () => handleKbAiAction('split_cards') }, 'AI 拆成原子背诵卡入库'),
+                h('button', { className: 'zw-btn', disabled: busy, onClick: () => handleKbAiAction('quiz') }, 'AI 按本节原文出 3 道题'),
+              ),
+              aiOutput && aiOutput.action === 'summarize'
+                ? h('div', { className: 'zw-prompt-box', style: { maxHeight: 'none', marginBottom: 12 } }, aiOutput.summary)
+                : null,
+              aiOutput && aiOutput.action === 'quiz'
+                ? h(
+                    'div',
+                    { className: 'zw-prompt-box', style: { maxHeight: 'none', marginBottom: 12 } },
+                    h('div', { style: { fontWeight: 600, marginBottom: 8 } }, '本节原文自测题（先独立作答，再逐题展开答案）'),
+                    (aiOutput.items || []).map((qItem, idx) =>
+                      h(
+                        'div',
+                        { key: idx, style: { padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(128,128,128,0.22)', marginBottom: 8 } },
+                        h('div', { style: { fontWeight: 600, marginBottom: 6 } }, qItem.title || `第 ${idx + 1} 题`),
+                        h('div', { style: { whiteSpace: 'pre-wrap', marginBottom: 8 } }, qItem.question),
+                        qItem.answer || qItem.explanation
+                          ? h(
+                              'details',
+                              null,
+                              h('summary', { style: { cursor: 'pointer', fontWeight: 600, color: '#4f46e5' } }, '查看本题参考答案与解析'),
+                              h(
+                                'div',
+                                { style: { marginTop: 6, whiteSpace: 'pre-wrap' } },
+                                qItem.answer ? h('div', { style: { fontWeight: 600, marginBottom: 4 } }, `参考答案：${qItem.answer}`) : null,
+                                qItem.explanation ? h('div', null, `采分点解析：${qItem.explanation}`) : null,
+                              ),
+                            )
+                          : null,
+                      ),
+                    ),
+                  )
+                : null,
+              editMode
+                ? h(
+                    'div',
+                    null,
+                    h('textarea', { className: 'zw-textarea', rows: 14, value: editContent, onChange: (e) => setEditContent(e.target.value), style: { marginBottom: 8 } }),
+                    h('button', { className: 'zw-btn zw-btn-primary', disabled: busy, onClick: handleSaveEdit }, '保存修改'),
+                  )
+                : h('div', { className: 'zw-prompt-box', style: { maxHeight: 420 } }, activeDoc.content),
+            )
+          : loading
+            ? h('div', { className: 'zw-card' }, '正在扫描本地知识库…')
+            : docs.length === 0
+              ? h(
+                  'div',
+                  { className: 'zw-card' },
+                  h('div', { className: 'zw-card-title' }, '本地知识库还没有资料'),
+                  h('p', { className: 'zw-sub' }, '点右上角「+ 导入教材 / 拍照识图」，上传书页照片、扫描 PDF 或 Markdown 笔记，就能自动建立本地知识库并一键拆卡出题。'),
+                )
+              : docs.map((d) =>
+                  h(
+                    'div',
+                    { key: d.docId, className: 'zw-mistake-item' },
+                    h(
+                      'div',
+                      { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 6 } },
+                      h(
+                        'div',
+                        { className: 'zw-row' },
+                        h('strong', { style: { fontSize: 15, cursor: 'pointer' }, onClick: () => openDoc(d.docId) }, d.title),
+                        d.courseCode ? h('span', { className: 'zw-pill' }, d.courseCode) : null,
+                        h('span', { className: 'zw-pill' }, `${d.charCount} 字`),
+                      ),
+                      h(
+                        'div',
+                        { className: 'zw-row' },
+                        h('button', { className: 'zw-btn zw-btn-primary', onClick: () => openDoc(d.docId) }, '打开阅读 / AI 出题拆卡'),
+                        h('button', { className: 'zw-btn', disabled: busy, onClick: () => handleDeleteDoc(d.docId) }, '删除'),
+                      ),
+                    ),
+                    h('div', { className: 'zw-sub' }, d.snippet || d.relPath),
+                  ),
+                ),
+      )
+    }
+
     function ScheduleEditor({ profile, onSaved, onNotify }) {
       const [dayKey, setDayKey] = useState('1')
       const [busy, setBusy] = useState(false)
@@ -1440,6 +1971,7 @@ window.__ModuleLoader__.load({
             ['today', T('tabToday')],
             ['cards', `${T('tabCards')} (${data.reviewSummary?.dueToday ?? 0})`],
             ['mistakes', `${T('tabMistakes')} (${data.mistakesSummary?.pending ?? 0})`],
+            ['kb', T('tabKb')],
             ['plan', T('tabPlan')],
           ].map(([key, label]) =>
             h('button', { key, className: `zw-tab ${tab === key ? 'active' : ''}`, onClick: () => setTab(key) }, label),
@@ -1492,6 +2024,9 @@ window.__ModuleLoader__.load({
           : null,
         tab === 'mistakes'
           ? h(MistakesTab, { courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: load })
+          : null,
+        tab === 'kb'
+          ? h(KnowledgeBaseTab, { courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: load })
           : null,
         tab === 'plan'
           ? h(
