@@ -47,9 +47,16 @@ export function reviewCardFsrs(prevState, quality, todayStr = formatLocalDate(),
   } else {
     const prevS = clamp(Number(prevState.stability), 0.2, MAX_INTERVAL_DAYS)
     const prevD = clamp(Number(prevState.difficulty ?? 5.0), 1.0, 10.0)
-    const lastDate = typeof prevState.lastReviewedAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(prevState.lastReviewedAt)
-      ? prevState.lastReviewedAt.slice(0, 10)
-      : todayStr
+    let lastDate = todayStr
+    if (typeof prevState.lastReviewedAt === 'string' && prevState.lastReviewedAt.trim()) {
+      const trimmed = prevState.lastReviewedAt.trim()
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        lastDate = trimmed
+      } else {
+        const parsed = new Date(trimmed)
+        if (!Number.isNaN(parsed.getTime())) lastDate = formatLocalDate(parsed)
+      }
+    }
     const elapsedDays = Math.max(0, diffDays(lastDate, todayStr))
     // 遗忘曲线可提取性 R(t, S) = (1 + t / (9 * S))^-1
     const retrievability = Math.pow(1 + elapsedDays / (9 * prevS), -1)

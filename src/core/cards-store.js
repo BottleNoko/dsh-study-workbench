@@ -175,6 +175,13 @@ export async function getDueCards(root, profile, options = {}) {
     courseFiltered = cards.filter((c) => c.courseCode === options.course)
   }
 
+  if (options.tag) {
+    const cleanTag = String(options.tag).trim()
+    if (cleanTag) {
+      courseFiltered = courseFiltered.filter((c) => c.tag === cleanTag)
+    }
+  }
+
   const dueFiltered = options.includeAll ? courseFiltered : courseFiltered.filter((c) => c.isDue)
   const sorted = sortDueCards(dueFiltered, todayStr)
   const limit = Number.isInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, 200) : 50

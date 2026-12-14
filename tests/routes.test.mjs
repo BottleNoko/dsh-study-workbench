@@ -98,3 +98,146 @@ test('Host HTTP API end-to-end flow across all 4 modules', async () => {
     await cleanup()
   }
 })
+
+test('v1.2.0 HTTP API: preferences, dock-summary, masterySummary and ?tag= filter', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v12-routes-')
+  const { ctx, call } = createMockDshContext()
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    // 未初始化时 dock-summary 安全返回 initialized: false；PUT /preferences 返回 404
+    const dock0 = await call('GET', `${API_BASE}/dock-summary?date=2026-12-14`)
+    assert.equal(dock0.status, 200)
+    assert.equal(dock0.json.data.initialized, false)
+    const prefUninit = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'exam' })
+    assert.equal(prefUninit.status, 404)
+
+    await call('POST', `${API_BASE}/profile/init`, { templateId: 'zhejiang-chinese-202704' })
+
+    // 偏好设置更新与非法拦截
+    const prefOk = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'exam', quizWrongImportMode: 'auto' })
+    assert.equal(prefOk.status, 200)
+    assert.deepEqual(prefOk.json.data.preferences, { tutorStyle: 'exam', quizWrongImportMode: 'auto' })
+
+    const prefBad = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'unknown' })
+    assert.equal(prefBad.status, 400)
+
+    // 非法 tutorStyle 覆盖参数（含对象与空串）必须返回 400 而非 500（P2-03）
+    const badStylePrompt = await call('POST', `${API_BASE}/prompts/build`, { action: 'teach_today', tutorStyle: { toString: 0 } })
+    assert.equal(badStylePrompt.status, 400)
+    const emptyStylePrompt = await call('POST', `${API_BASE}/prompts/build`, { action: 'teach_today', tutorStyle: '' })
+    assert.equal(emptyStylePrompt.status, 400)
+
+    // 助教指令自动读取持久化风格
+    const promptRes = await call('POST', `${API_BASE}/prompts/build`, { action: 'teach_today', date: '2026-12-14' })
+    assert.equal(promptRes.status, 200)
+    assert.equal(promptRes.json.data.tutorStyle, 'exam')
+    assert.match(promptRes.json.data.prompt, /【助教风格：实战】/)
+
+    // 创建同科不同标签的 3 张卡并复习 1 张（评 1 分制造短板）
+    const c1 = await call('POST', `${API_BASE}/cards/create`, {
+      courseCode: '00037',
+      tag: '审美形态',
+      question: '崇高的本质特征？',
+      answer: '粗犷巨大与痛感转化。',
+    })
+    await call('POST', `${API_BASE}/cards/create`, {
+      courseCode: '00037',
+      tag: '审美形态',
+      question: '优美的本质特征？',
+      answer: '和谐静穆。',
+    })
+    await call('POST', `${API_BASE}/cards/create`, {
+      courseCode: '00037',
+      tag: '美育理论',
+      question: '美育的核心特征？',
+      answer: '寓教于乐与潜移默化。',
+    })
+    await call('POST', `${API_BASE}/cards/review`, { cardId: c1.json.data.card.cardId, quality: 1, date: '2026-12-14' })
+
+    // overview 返回 masterySummary 与 preferences
+    const ov = await call('GET', `${API_BASE}/overview?date=2026-12-14`)
+    assert.equal(ov.status, 200)
+    assert.equal(ov.json.data.preferences.tutorStyle, 'exam')
+    assert.equal(ov.json.data.masterySummary.weakestTopics.length, 1)
+    assert.equal(ov.json.data.masterySummary.weakestTopics[0].tag, '审美形态')
+    assert.equal(ov.json.data.masterySummary.weakestTopics[0].coveragePct, 50)
+    assert.ok(ov.json.data.masterySummary.weakestTopics[0].weakestScore <= 35)
+
+    // cards/due 支持 ?tag= 精准筛选（同科存在 3 张卡，筛选 审美形态 只返回 2 张）
+    const dueByTag = await call('GET', `${API_BASE}/cards/due?course=00037&tag=${encodeURIComponent('审美形态')}&includeAll=true&date=2026-12-14`)
+    assert.equal(dueByTag.status, 200)
+    assert.equal(dueByTag.json.data.items.length, 2)
+    assert.ok(dueByTag.json.data.items.every((it) => it.tag === '审美形态'))
+
+    // dock-summary 轻量接口返回一致统计
+    await call('POST', `${API_BASE}/today/checkin`, { date: '2026-12-14', blockId: 'en-am', done: true })
+    const dock1 = await call('GET', `${API_BASE}/dock-summary?date=2026-12-14`)
+    assert.equal(dock1.status, 200)
+    assert.equal(dock1.json.data.initialized, true)
+    assert.equal(dock1.json.data.dueToday, 2)
+    assert.equal(dock1.json.data.streakDays, 1)
+    assert.equal(dock1.json.data.tutorStyle, 'exam')
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})
+
+test('P1-03 & P1-04: kb/ai-action 支持 outline/summarize 双别名，且 quiz 严格校验 JSON 与风格分离', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v12-kb-ai-')
+  let nextLlmReply = '框架总结文本'
+  let lastSystemPrompt = ''
+  const mockLlm = {
+    listProviders: async () => ['mock-account'],
+    listModels: async () => ['mock-flash'],
+    stream: async ({ system }) => {
+      lastSystemPrompt = String(system || '')
+      return { text: nextLlmReply, model: 'mock-flash' }
+    },
+  }
+  const { ctx, call } = createMockDshContext()
+  ctx.get = (name) => (name === 'llm' ? mockLlm : null)
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    await call('POST', `${API_BASE}/profile/init`, { templateId: 'zhejiang-chinese-202704' })
+    await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'socratic' })
+    const saved = await call('POST', `${API_BASE}/kb/save`, {
+      courseCode: '00037',
+      title: '美学基础测试文档',
+      content: '美学是研究审美活动的学科，核心在于审美经验。',
+    })
+    assert.equal(saved.status, 201)
+    const docId = saved.json.data.doc.docId
+
+    // outline 规范动作与 summarize 兼容别名均返回 200
+    const outRes = await call('POST', `${API_BASE}/kb/ai-action`, { docId, action: 'outline' })
+    assert.equal(outRes.status, 200)
+    assert.equal(outRes.json.data.tutorStyle, 'socratic')
+    assert.match(lastSystemPrompt, /苏格拉底/)
+
+    const sumRes = await call('POST', `${API_BASE}/kb/ai-action`, { docId, action: 'summarize' })
+    assert.equal(sumRes.status, 200)
+
+    // socratic 风格下的 quiz 应使用专用 quizInstruction（要求一次性完整输出 3 题 JSON）
+    nextLlmReply = JSON.stringify({
+      items: [
+        { title: '第 1 题', question: '美学研究对象是什么？', answer: '审美活动', explanation: '引导思考：从核心概念出发。' },
+      ],
+    })
+    const quizOk = await call('POST', `${API_BASE}/kb/ai-action`, { docId, action: 'quiz' })
+    assert.equal(quizOk.status, 200)
+    assert.equal(quizOk.json.data.items.length, 1)
+    assert.match(lastSystemPrompt, /全部 3 道题/)
+
+    // 当模型未输出合法 JSON 题集时返回 502 AI_PARSE_FAILED，不伪造成功
+    nextLlmReply = '请问你认为美学是什么？'
+    const quizBad = await call('POST', `${API_BASE}/kb/ai-action`, { docId, action: 'quiz' })
+    assert.equal(quizBad.status, 502)
+    assert.equal(quizBad.json.error.code, 'AI_PARSE_FAILED')
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})

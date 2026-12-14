@@ -89,3 +89,60 @@
   - [x] 未改动用户真实 `<your-study-workspace>` 下任何文件。
   - [x] 与旧版 `@local/study-dashboard` 路由前缀、面板 ID、CSS 前缀、槽位均完全隔离。
   - [x] 已完成 Codex CLI 独立审查产出 `REVIEW.md`，全部 5 个 P0 与 17 个 P1 均已修复并复测通过，工作区改动保持未提交状态等待用户确认 `git commit`。
+
+---
+
+# v1.2.0 开发任务清单（体验升级与木桶掌握度闭环）
+
+> 依据 `SPEC.md` §9 拆解；按「偏好与风格底座 → 木桶掌握度 → 原生语音朗读 → 输入框状态小胶囊 → 全量测试与独立审查」顺序推进。
+
+## Milestone 7：偏好设置持久化与助教风格切换
+
+- [x] **M7.1 扩展状态存储偏好设置（`src/core/state-store.js`）**
+  - 在 `state.json` 中支持 `preferences`（`tutorStyle`: `'direct' | 'socratic' | 'exam'`，默认 `'direct'`；预留 `quizWrongImportMode`: `'confirm' | 'auto'`，默认 `'confirm'`）。
+  - 实现 `getPreferences(state)` 与 `updatePreferences(root, patch)`（严格类型与枚举校验、跨进程原子写入）。
+- [x] **M7.2 实现助教风格注入（`src/core/prompt-builder.js`、`src/core/ai-runner.js`、`src/api/routes.js`）**
+  - 在 `prompt-builder.js` 中定义 `TUTOR_STYLES`（直讲 / 引导 / 实战）与风格指令拼接函数，仅作用于教学/批改/复盘类提示词，不污染 `split_to_cards` 结构化格式。
+  - 在 `routes.js` 新增 `PUT /api/zikao-workbench/preferences`，并在 `prompts/build` 与 `kb/ai-action`（`outline` / `quiz`）自动读取或接收 `tutorStyle`。
+- [x] **M7.3 编写 M7 单元测试并通过**
+  - 覆盖合法/非法偏好写入、默认兜底、三种风格指令生成及 `split_to_cards` 不被风格污染。
+
+---
+
+## Milestone 8：按「最弱考点」追踪掌握度（木桶原理）
+
+- [x] **M8.1 实现纯函数木桶掌握度引擎（`src/core/mastery.js`）**
+  - 实现 `computeCardMasteryScore(card, todayStr)`：区分未学新卡（返回 `null`）与已学卡，分别支持 FSRS（实时可提取性 `R(t, S)` + 遗忘惩罚）与 SM-2（连对/易度 + 逾期衰减 + 遗忘惩罚）。
+  - 实现 `computeMasterySummary(profile, cards, todayStr)`：按 `courseCode + tag` 聚合「已学掌握度（木桶短板 `weakestScore`）」与「覆盖率 `coveragePct`」双指标，产出科目掌握度与全局 `weakestTopics` Top 5 排行。
+- [x] **M8.2 接入 API 与定向刷卡筛选（`src/core/cards-store.js`、`src/api/routes.js`）**
+  - `GET /overview` 返回 `preferences`、`masterySummary` 及 `coursesSummary[].mastery`。
+  - `GET /cards/due` 新增 `?tag=` 筛选参数，支持从最弱考点一键跳转定向刷卡。
+- [x] **M8.3 编写 M8 单元测试并通过**
+  - 新增 `tests/mastery.test.mjs`，覆盖：未学新卡不拉低已学短板、FSRS 随时间衰减、SM-2 逾期衰减与 `lapses` 惩罚、空卡/全未学边界、Top N 短板排序及 `?tag=` 筛选。
+
+---
+
+## Milestone 9：前端交互升级（风格切换 + 木桶看板 + 原生语音朗读 + 输入框胶囊）
+
+- [x] **M9.1 前端助教风格切换与木桶短板看板（`src/client.js`）**
+  - 今日驾驶舱与考期配置区提供「直讲 / 引导 / 实战」一键切换胶囊（调用 `PUT /preferences` 并即时生效）。
+  - 今日驾驶舱展示「木桶短板 Top 5 考点」卡片，考期配置展示各科「已学掌握度（短板）」与「覆盖率」双进度条；点击考点直达卡片复习并自动带入 `course + tag` 筛选。
+  - 考期与配置预留「测验错题入库方式（确认后入库 / 自动入库）」偏好开关（标注 v1.3 模拟测验生效）。
+- [x] **M9.2 实现卡片与知识库浏览器原生语音朗读（`src/client.js`）**
+  - 实现零依赖 TTS 控制器：Markdown 清洗、按标点/段落切分（`<= 120` 字）防 Chromium 静默中断、中文语音优先、`localStorage` 记忆语速（`0.8x/1.0x/1.25x/1.5x`）。
+  - 卡片复习接入「读题 / 读答案 / 自动听背模式（读题 → 停顿 3.5s → 自动翻面读答案）」；知识库接入「朗读 / 暂停继续 / 停止」。
+  - 切换 Tab、换卡、换文档及组件卸载时强制 `speechSynthesis.cancel()`。
+- [x] **M9.3 实现 DSH 输入框状态小胶囊（`src/api/routes.js`、`src/client.js`）**
+  - 后端新增轻量接口 `GET /api/zikao-workbench/dock-summary`。
+  - 前端防御性注册 `conversation.composer.dock` 槽位：展示到期卡数与连续打卡天数，通过 `window` 自定义事件 `zikao-workbench:updated` 与聚焦防抖实时同步，点击优先跳转工作台主面板（降级展开轻量浮层）。
+
+---
+
+## Milestone 10：v1.2.0 全量验证、沙盒实测与 Codex 独立审查
+
+- [x] **M10.1 全量语法校验与自动化测试**
+  - `npm run check && npm test` 100% 通过，且在 `tests/routes.test.mjs` 补充 `preferences`、`dock-summary`、`?tag=` 筛选与 `overview.masterySummary` 集成测试。
+- [x] **M10.2 独立纯净 DSH 沙盒验证（`npm run sandbox`）**
+  - 已在隔离端口 `3457` 实测通过（0 报错）：木桶短板 Top 5 + 一键定向刷卡（`考点：... ×`）、助教风格切换（直讲/引导/实战）+ 持久化、原生语音朗读控件与语速切换、考期配置双进度条与 v1.3 错题入库偏好开关；同时验证了 `ComposerDockCapsule` 组件本身（`/dock-summary` 200 OK + 点击直达工作台），并确认本机 DSH 版本尚未暴露 `conversation.composer.dock` 槽位（已保持防御性静默降级、不抢占任何 single 槽位）。
+- [x] **M10.3 保持未提交状态交由 Codex CLI 独立审计并清零 P0/P1**
+  - 已完成 Codex CLI 独立审计（产出 0 个 P0、9 个 P1、6 个 P2），全部 9 个 P1 与 6 个 P2 已修复并复测通过（34/34），工作区保持未提交状态等待沙盒实测后确认提交 `v1.2.0`。

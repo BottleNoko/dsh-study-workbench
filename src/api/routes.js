@@ -1,11 +1,12 @@
 import { inspectLlmService, invokeHostLlm, invokeHostVisionLlm } from '../core/ai-runner.js'
 import { batchCreateCards, createCard, getDueCards, loadAllCards, parseCardsMarkdown, submitCardReview } from '../core/cards-store.js'
 import { deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../core/kb-store.js'
+import { computeMasterySummary } from '../core/mastery.js'
 import { convertMistakeToCard, createMistake, loadMistakes, renderPrintableMistakesHtml, updateMistakeStatus } from '../core/mistakes-store.js'
 import { initProfile, readProfile, updateDeadlines, updateReviewEngine, updateWeeklySchedule } from '../core/profile-store.js'
-import { buildAssistantPrompt } from '../core/prompt-builder.js'
+import { buildAssistantPrompt, getQuizStyleInstruction, getTutorStyleInstruction, resolveTutorStyle } from '../core/prompt-builder.js'
 import { assertStrictDate, computeTodaySummary, formatLocalDate } from '../core/schedule.js'
-import { readState, recordFocusSession, setOvertimeMode, toggleBlockCheckin } from '../core/state-store.js'
+import { getPreferences, readState, recordFocusSession, setOvertimeMode, toggleBlockCheckin, updatePreferences } from '../core/state-store.js'
 import { WorkbenchError } from '../core/workspace.js'
 
 export const API_BASE = '/api/zikao-workbench'
@@ -78,6 +79,9 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
     loadMistakes(root, profile),
   ])
   const today = computeTodaySummary(profile, state, todayStr)
+  const preferences = getPreferences(state)
+  const masterySummary = computeMasterySummary(profile, cardBundle.cards, todayStr)
+  const masteryByCourse = new Map(masterySummary.coursesMastery.map((m) => [m.courseCode, m]))
 
   const cardsByCourse = new Map()
   for (const card of cardBundle.cards) {
@@ -100,7 +104,9 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
     initialized: true,
     root,
     profile,
+    preferences,
     today,
+    masterySummary,
     coursesSummary: profile.courses.map((c) => {
       const st = cardsByCourse.get(c.code) || { total: 0, due: 0 }
       return {
@@ -108,11 +114,44 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
         cardsTotal: st.total,
         dueToday: st.due,
         mistakesPending: mistakesByCourse.get(c.code) || 0,
+        mastery: masteryByCourse.get(c.code) || null,
       }
     }),
     reviewSummary: { dueToday, cardsTotal: cardBundle.cards.length },
     mistakesSummary: mistakeBundle.summary,
-    warnings: [...cardBundle.warnings, ...mistakeBundle.warnings],
+    warnings: [...cardBundle.warnings, ...mistakeBundle.warnings, ...(masterySummary.warnings || [])],
+  }
+}
+
+export async function buildDockSummary(root, todayStr = formatLocalDate()) {
+  assertStrictDate(todayStr, 'date')
+  const profile = await readProfile(root)
+  if (!profile) {
+    return {
+      initialized: false,
+      dueToday: 0,
+      streakDays: 0,
+      mistakesPending: 0,
+      focusMinutesToday: 0,
+      overtimeMode: false,
+      tutorStyle: 'direct',
+    }
+  }
+  const [state, cardBundle, mistakeBundle] = await Promise.all([
+    readState(root),
+    loadAllCards(root, profile, todayStr),
+    loadMistakes(root, profile),
+  ])
+  const today = computeTodaySummary(profile, state, todayStr)
+  const preferences = getPreferences(state)
+  return {
+    initialized: true,
+    dueToday: cardBundle.cards.filter((c) => c.isDue).length,
+    streakDays: today.streakDays || 0,
+    mistakesPending: mistakeBundle.summary?.pending || 0,
+    focusMinutesToday: today.focusMinutes || 0,
+    overtimeMode: Boolean(today.overtimeMode),
+    tutorStyle: preferences.tutorStyle,
   }
 }
 
@@ -127,6 +166,28 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         const dateParam = url.searchParams.get('date')
         const todayStr = dateParam !== null ? assertStrictDate(dateParam, 'date') : formatLocalDate()
         return ok(await buildOverviewData(root, todayStr))
+      },
+    },
+    {
+      path: `${API_BASE}/dock-summary`,
+      methods: ['GET'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const url = new URL(request.url, 'http://localhost')
+        const dateParam = url.searchParams.get('date')
+        const todayStr = dateParam !== null ? assertStrictDate(dateParam, 'date') : formatLocalDate()
+        return ok(await buildDockSummary(root, todayStr))
+      },
+    },
+    {
+      path: `${API_BASE}/preferences`,
+      methods: ['PUT'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const body = await readJsonBody(request)
+        const preferences = await updatePreferences(root, body)
+        return ok({ preferences })
       },
     },
     {
@@ -222,6 +283,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         const profile = await requireProfile(root)
         const url = new URL(request.url, 'http://localhost')
         const course = url.searchParams.get('course') || ''
+        const tag = url.searchParams.get('tag') || ''
         const includeAllParam = url.searchParams.get('includeAll')
         if (includeAllParam !== null && includeAllParam !== 'true' && includeAllParam !== 'false') {
           throw new WorkbenchError('INVALID_INPUT', 'includeAll 必须为 true 或 false', 400)
@@ -240,7 +302,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         }
         const dateParam = url.searchParams.get('date')
         const todayStr = dateParam !== null ? assertStrictDate(dateParam, 'date') : formatLocalDate()
-        const data = await getDueCards(root, profile, { course, includeAll, limit, todayStr })
+        const data = await getDueCards(root, profile, { course, tag, includeAll, limit, todayStr })
         return ok(data)
       },
     },
@@ -375,6 +437,9 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${mid}`, 404)
           }
         }
+        const tutorStyle = body.tutorStyle !== undefined
+          ? resolveTutorStyle(body.tutorStyle, { strict: true })
+          : getPreferences(state).tutorStyle
         const prompt = buildAssistantPrompt({
           action: body.action,
           profile,
@@ -384,8 +449,9 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           courseCode: typeof body.courseCode === 'string' ? body.courseCode : '',
           mistake: targetMistake,
           sourceText: typeof body.sourceText === 'string' ? body.sourceText : '',
+          tutorStyle,
         })
-        return ok({ action: body.action, prompt })
+        return ok({ action: body.action, tutorStyle, prompt })
       },
     },
     {
@@ -645,13 +711,19 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         const doc = await readKbDoc(root, profile, body.docId)
         const action = body.action
         const excerpt = doc.content.slice(0, 14000)
+        const state = await readState(root)
+        const tutorStyle = body.tutorStyle !== undefined
+          ? resolveTutorStyle(body.tutorStyle, { strict: true })
+          : getPreferences(state).tutorStyle
+        const styleInstruction = getTutorStyleInstruction(tutorStyle)
+        const quizStyleInstruction = getQuizStyleInstruction(tutorStyle)
 
-        if (action === 'summarize') {
+        if (action === 'outline' || action === 'summarize') {
           const llmRes = await invokeHostLlm(ctx, {
-            systemPrompt: '你是专业的考试辅导老师。请严格依据用户提供的本地教材原文，提炼结构化的考纲框架、核心采分点关键词与易混坑点，不要脱离原文编造。',
+            systemPrompt: `你是专业的考试辅导老师。请严格依据用户提供的本地教材原文，提炼结构化的考纲框架、核心采分点关键词与易混坑点，不要脱离原文编造。${styleInstruction}`,
             userPrompt: `请基于以下教材资料《${doc.title}》，按「①一句话主干框架 ②分条核心采分点（加粗关键词） ③高频易混点与防坑提醒」输出精炼总结：\n\n${excerpt}`,
           })
-          return ok({ action, docId: doc.docId, summary: llmRes.text, model: llmRes.model })
+          return ok({ action, docId: doc.docId, tutorStyle, summary: llmRes.text, model: llmRes.model })
         }
 
         if (action === 'split_cards') {
@@ -681,7 +753,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
 
         if (action === 'quiz') {
           const llmRes = await invokeHostLlm(ctx, {
-            systemPrompt: '你是专业的考试命题老师。严格依据提供的教材原文出 3 道练习题（例如 2 道选择 + 1 道简答/名解），严格只输出合法 JSON 对象，不输出任何寒暄。',
+            systemPrompt: `你是专业的考试命题老师。严格依据提供的教材原文出 3 道练习题（例如 2 道选择 + 1 道简答/名解），严格只输出合法 JSON 对象，不输出任何寒暄。${quizStyleInstruction}`,
             userPrompt: [
               `请严格依据下面这份教材资料《${doc.title}》，命制 3 道高质量自测题（不要脱离原文编造）：`,
               excerpt,
@@ -698,20 +770,22 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
               const parsed = JSON.parse(match[0])
               if (Array.isArray(parsed.items)) {
                 items = parsed.items
-                  .filter((it) => it && typeof it.question === 'string' && it.question.trim())
+                  .filter((it) => it && typeof it.question === 'string' && it.question.trim() && typeof it.answer === 'string' && it.answer.trim())
                   .map((it, idx) => ({
                     title: String(it.title || `自测题 ${idx + 1}`).trim(),
                     question: String(it.question).trim(),
-                    answer: String(it.answer || '').trim(),
+                    answer: String(it.answer).trim(),
                     explanation: String(it.explanation || '').trim(),
                   }))
               }
             } catch {
-              // fallback
+              // handled below
             }
           }
-          if (items.length === 0) items = [{ title: '本节自测题', question: llmRes.text, answer: '', explanation: '' }]
-          return ok({ action, docId: doc.docId, items, model: llmRes.model })
+          if (items.length === 0) {
+            throw new WorkbenchError('AI_PARSE_FAILED', 'AI 未返回合法的结构化自测题 JSON，请重试', 502)
+          }
+          return ok({ action, docId: doc.docId, tutorStyle, items, model: llmRes.model })
         }
 
         throw new WorkbenchError('INVALID_ACTION', `不支持的知识库 AI 动作: ${action}`, 400)

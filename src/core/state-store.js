@@ -4,13 +4,33 @@ import { resolveSafePath, WorkbenchError } from './workspace.js'
 
 export const STATE_REL_PATH = '.workbench/state.json'
 const ALLOWED_MODES = new Set(['pomodoro', 'stopwatch'])
+export const ALLOWED_TUTOR_STYLES = new Set(['direct', 'socratic', 'exam'])
+export const ALLOWED_QUIZ_WRONG_IMPORT_MODES = new Set(['confirm', 'auto'])
+export const DEFAULT_PREFERENCES = Object.freeze({
+  tutorStyle: 'direct',
+  quizWrongImportMode: 'confirm',
+})
 
 function defaultState() {
   return {
     schemaVersion: 1,
     updatedAt: new Date().toISOString(),
+    preferences: { ...DEFAULT_PREFERENCES },
     daily: {},
   }
+}
+
+export function getPreferences(state) {
+  const raw = state && typeof state === 'object' && !Array.isArray(state) && state.preferences && typeof state.preferences === 'object' && !Array.isArray(state.preferences)
+    ? state.preferences
+    : {}
+  const tutorStyle = typeof raw.tutorStyle === 'string' && ALLOWED_TUTOR_STYLES.has(raw.tutorStyle)
+    ? raw.tutorStyle
+    : DEFAULT_PREFERENCES.tutorStyle
+  const quizWrongImportMode = typeof raw.quizWrongImportMode === 'string' && ALLOWED_QUIZ_WRONG_IMPORT_MODES.has(raw.quizWrongImportMode)
+    ? raw.quizWrongImportMode
+    : DEFAULT_PREFERENCES.quizWrongImportMode
+  return { tutorStyle, quizWrongImportMode }
 }
 
 function ensureDaily(state, dateStr) {
@@ -43,7 +63,16 @@ async function mutateState(root, mutator) {
   const filePath = resolveSafePath(root, STATE_REL_PATH)
   let result = null
   await updateFileAtomic(filePath, (raw) => {
-    const state = raw ? JSON.parse(raw) : defaultState()
+    let state
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new WorkbenchError('STATE_CORRUPTED', 'state.json 顶层结构异常（必须为 JSON 对象），已拒绝写入并保留原文件', 409)
+      }
+      state = parsed
+    } else {
+      state = defaultState()
+    }
     result = mutator(state)
     state.updatedAt = new Date().toISOString()
     return `${JSON.stringify(state, null, 2)}\n`
@@ -174,5 +203,41 @@ export async function applyCheckinTransaction(root, dateStr, { blockId, done, fo
       out.focus = { date: dateStr, session: entry, focusMinutes: day.focusMinutes }
     }
     return out
+  })
+}
+
+export async function updatePreferences(root, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new WorkbenchError('INVALID_INPUT', '偏好参数必须为对象', 400)
+  }
+  const allowedKeys = ['tutorStyle', 'quizWrongImportMode']
+  const keys = Object.keys(patch).filter((k) => patch[k] !== undefined)
+  if (keys.length === 0) {
+    throw new WorkbenchError('INVALID_INPUT', '至少提供一个偏好字段（tutorStyle / quizWrongImportMode）', 400)
+  }
+  for (const k of keys) {
+    if (!allowedKeys.includes(k)) {
+      throw new WorkbenchError('INVALID_INPUT', `不支持的偏好字段: ${k}`, 400)
+    }
+  }
+  if (patch.tutorStyle !== undefined) {
+    if (typeof patch.tutorStyle !== 'string' || !ALLOWED_TUTOR_STYLES.has(patch.tutorStyle)) {
+      throw new WorkbenchError('INVALID_INPUT', 'tutorStyle 必须为 direct、socratic 或 exam', 400)
+    }
+  }
+  if (patch.quizWrongImportMode !== undefined) {
+    if (typeof patch.quizWrongImportMode !== 'string' || !ALLOWED_QUIZ_WRONG_IMPORT_MODES.has(patch.quizWrongImportMode)) {
+      throw new WorkbenchError('INVALID_INPUT', 'quizWrongImportMode 必须为 confirm 或 auto', 400)
+    }
+  }
+
+  return mutateState(root, (state) => {
+    const current = getPreferences(state)
+    const next = {
+      tutorStyle: patch.tutorStyle !== undefined ? patch.tutorStyle : current.tutorStyle,
+      quizWrongImportMode: patch.quizWrongImportMode !== undefined ? patch.quizWrongImportMode : current.quizWrongImportMode,
+    }
+    state.preferences = next
+    return next
   })
 }

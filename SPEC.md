@@ -2,7 +2,7 @@
 
 - **项目代号**：`zikao-workbench`
 - **插件包名**：`@local/zikao-workbench`
-- **当前版本**：`v1.0.0-selfuse`（V1.0 自用升级版，底层预留 V2.0 商业化扩展点）
+- **当前版本**：`v1.2.0`（在 v1.0.0 / v1.1.0 基础上新增助教风格切换、木桶原理最弱考点掌握度、原生语音朗读、DSH 输入框状态小胶囊；预留 v1.3.0 独立模拟测验模块）
 - **运行平台**：DeepSeek Harness（DSH / Cordis 插件体系，Node.js `>=20`，零外部 Python/Bash 运行时依赖）
 - **协同契约**：遵循同目录 `AGENTS.md`，开发拆解见 `TASKS.md`，独立审计输出至 `REVIEW.md`
 
@@ -327,3 +327,113 @@ zikao-workbench/
 2. **原子写入与并发串行化**：所有 JSON / Markdown 写入统一经由 `atomic-fs.js`（同目录临时文件 + `rename` 原子替换 + 按文件路径串行化的异步写锁队列），防止面板与 AI CLI 并发写入损坏文件。
 3. **输入校验与体量限制**：HTTP POST/PUT 严格校验 JSON 字段类型、长度上限（如单条错题/卡片字段 `<= 4000` 字符、专注分钟数 `1..600`、SM-2 `quality` 严格整数 `0..5`），非法输入返回 `400`。
 4. **真实数据零污染**：测试套件全部运行在 `os.tmpdir()` 生成的隔离夹具目录中。
+
+---
+
+## 9. v1.2.0 增量规格（体验升级与木桶掌握度闭环）
+
+本节定义 `v1.2.0` 在 `v1.1.0`（五大核心模块 + 本地知识库）基础上的 4 项增量能力。所有改动继续保持**零外部运行时依赖**、**Markdown/Obsidian 100% 兼容**与**跨进程文件锁安全边界**。
+
+### 9.1 偏好设置数据契约（`.workbench/state.json`）
+
+在 `.workbench/state.json` 顶层新增可选对象 `preferences`（向后兼容旧状态文件，缺失时按默认值补全）：
+
+```json
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-14T16:00:00.000Z",
+  "preferences": {
+    "tutorStyle": "direct",
+    "quizWrongImportMode": "confirm"
+  },
+  "daily": {}
+}
+```
+
+- `tutorStyle`：枚举 `'direct'`（直讲，默认）| `'socratic'`（引导）| `'exam'`（实战）。
+- `quizWrongImportMode`（为 v1.3.0 独立模拟测验预留）：枚举 `'confirm'`（结算页默认勾选确认后批量入库，默认）| `'auto'`（交卷判错自动写入错题本）。
+
+### 9.2 助教风格切换（`src/core/prompt-builder.js` & `src/core/ai-runner.js`）
+
+定义统一风格注册表 `TUTOR_STYLES`：
+
+| key | 名称 | 核心教学约束 |
+|---|---|---|
+| `direct` | 直讲（默认） | 教材标准口径 + 采分关键词 + 易混坑，直给高效，不废话 |
+| `socratic` | 引导 | 苏格拉底式分步提问：每次先抛 1 个启发问题引导思考，等用户作答后再展开核心要点 |
+| `exam` | 实战 | 真题命题视角 + 阅卷踩分点拆解 + 标准答题模板 + 高频扣分陷阱 |
+
+**生效边界**：
+1. 注入 `buildAssistantPrompt()` 的所有助教快捷指令（`teach_today` / `quiz_today` / `review_mistakes` / `weekly_retro` / `variant_question`）；
+2. 注入知识库 AI 教学/自测动作（`outline` 提炼框架、`quiz` 按原文出 3 题）；
+3. **严禁注入**纯结构化提取任务（`split_to_cards` 拆卡格式、OCR 校对排版），避免破坏固定格式解析。
+
+### 9.3 按「最弱考点」追踪掌握度（木桶原理，`src/core/mastery.js`）
+
+- **考点分组**：直接复用各科 `背诵卡.md` 的 `## 标签`（`tag`），零新增 Markdown 语法。
+- **双指标分离原则**：明确区分 **已学掌握度（木桶短板）** 与 **学习覆盖率（已学 / 总卡数）**；从未复习过的新卡（`!card.state.lastReviewedAt`）只计入未学数与覆盖率分母，**不作为 `0` 分拉低木桶短板**。
+- **单卡掌握分 `score`（整数 `0..100`，纯函数）**：
+  - 未学卡返回 `null`。
+  - **FSRS 卡**（`engine === 'fsrs'` 且存在合法 `stability`）：
+    - 计算距上次复习经过天数 `elapsedDays = Math.max(0, diffDays(lastDate, todayStr))`；
+    - 实时记忆可提取性 `R = Math.pow(1 + elapsedDays / (9 * stability), -1)`；
+    - 遗忘惩罚 `lapsePenalty = Math.min(20, lapses * 4)`；
+    - `score = clamp(Math.round(R * 100 - lapsePenalty), 0, 100)`。
+  - **SM-2 卡**（默认 / 经典引擎）：
+    - 基础分：若 `repetitions === 0`（刚答错重置）基础分为 `35`；否则 `base = Math.min(95, 55 + repetitions * 10 + Math.min(20, Math.round((easeFactor - 1.3) * 12)))`；
+    - 逾期衰减：若 `dueDate < todayStr`，`overdueDays = diffDays(dueDate, todayStr)`，`overduePenalty = Math.min(45, overdueDays * 5)`；
+    - 遗忘惩罚：`lapsePenalty = Math.min(20, lapses * 4)`；
+    - `score = clamp(Math.round(base - overduePenalty - lapsePenalty), 0, 100)`。
+- **考点组（`courseCode + tag`）聚合**：
+  - `totalCount`、`studiedCount`、`newCount`、`coveragePct`（`totalCount > 0 ? Math.round(studiedCount / totalCount * 100) : 0`）；
+  - `weakestScore`：该组已学卡中的最低 `score`（`studiedCount === 0` 时为 `null`）；
+  - `weakCardCount`：已学卡中 `score < 60` 或 `lapses >= 2` 的卡片数；
+  - `dueCount`：该组当前到期卡数。
+- **科目汇总与全局短板排行**：
+  - 科目 `weakestScore` = 该科所有已学考点组中最低的 `weakestScore`（若全科均未学则为 `null`），并标注 `weakestTag`；
+  - 全局 `weakestTopics`：过滤 `studiedCount > 0` 的考点组，按 `weakestScore` 升序 → `weakCardCount` 降序 → `dueCount` 降序排列，默认返回 Top 5；
+  - 前端在「今日驾驶舱」与「考期与配置」展示各科「木桶掌握度 + 覆盖率」双进度条与「木桶短板 Top 5 考点」，点击考点一键跳至「卡片复习」并按 `course + tag` 定向开刷。
+
+### 9.4 卡片 / 知识库浏览器原生语音朗读（零外部依赖，`src/client.js`）
+
+- 基于浏览器原生 `window.speechSynthesis`（无后端、无第三方库、跨平台离线可用）；若宿主环境不支持或无可用语音，优雅隐藏朗读按钮。
+- **文本清洗与分段队列**：
+  - 清洗 Markdown 语法（标题 `#`、加粗/斜体 `*`/`_`、表格竖线与分隔行、行内代码反引号、代码块围栏、链接 `[text](url)` 仅保留 `text`）；
+  - 按中文/英文句末标点与换行切分为每段不超过 `120` 字的队列逐段 `speak()`，彻底规避 Chromium 长文本超过约 15 秒静默中断问题。
+- **交互功能**：
+  - **卡片复习**：支持「朗读题干」「朗读答案」及「自动听背模式」（自动读题干 → 停顿 3.5 秒思考 → 自动翻面并朗读答案）；
+  - **本地知识库**：文档阅读区提供「朗读本篇 / 暂停 / 继续 / 停止」控制条；
+  - **偏好记忆**：语速（`0.8x` / `1.0x` / `1.25x` / `1.5x`）存 `localStorage`，自动优先选择 `zh-CN` / `zh` 中文语音；
+  - **生命周期安全**：切换 Tab、切换卡片/文档、或组件卸载时强制执行 `window.speechSynthesis.cancel()`，防止后台幽灵朗读。
+
+### 9.5 DSH 对话输入框状态小胶囊（`conversation.composer.dock`）
+
+- **防御性注册**：在 `src/client.js` 的 `apply(ctx)` 中使用 `try { ctx.slots.inject('conversation.composer.dock', ...) } catch {}` 注册轻量胶囊组件，若当前 DSH 宿主版本无该槽位则静默降级，绝不影响主面板与对话页。
+- **展示与样式**：
+  - 极简紧凑单行胶囊（沿用 `--dsw-alias-*` 主题变量，前缀 `zw-dock-*`），展示：`到期 X 卡 · 连打 Y 天`（未初始化工作区时静默返回 `null`）；
+  - 悬浮 `title` 提示待复盘错题数、今日专注分钟与当前助教风格。
+- **事件驱动刷新（拒绝高频轮询）**：
+  - 挂载时请求一次轻量接口 `GET /api/zikao-workbench/dock-summary`；
+  - 工作台内打卡、刷卡、改错题或切风格后派发 `window.dispatchEvent(new CustomEvent('zikao-workbench:updated'))`，胶囊即时刷新；
+  - 页面重新回到前台（`visibilitychange`）时做防抖刷新（间隔 `>= 30s`）。
+- **点击交互**：
+  - 优先尝试调用 DSH 宿主面板切换能力（如点击侧栏对应面板入口或槽位提供的导航方法）切回 `zikao-workbench`；
+  - 若无可用导航通道，降级为展开轻量 Popover 摘要（今日进度 + 一键复制今日助教指令）。
+
+### 9.6 v1.2.0 新增与变更 HTTP API
+
+| 方法与路径 | 用途 | 核心请求 / 响应 |
+|---|---|---|
+| `PUT /api/zikao-workbench/preferences` | 更新用户偏好设置 | `{ tutorStyle?: "direct"|"socratic"|"exam", quizWrongImportMode?: "confirm"|"auto" }`，严格枚举校验后原子写入 `.workbench/state.json` |
+| `GET /api/zikao-workbench/dock-summary` | 输入框胶囊轻量摘要 | 返回 `{ initialized, dueToday, streakDays, mistakesPending, focusMinutesToday, overtimeMode, tutorStyle }` |
+| `GET /api/zikao-workbench/overview`（扩展） | 首屏聚合数据 | 新增 `preferences`、`masterySummary`（`weakestTopics[]`、`coursesMastery[]`）及 `coursesSummary[].mastery` |
+| `GET /api/zikao-workbench/cards/due`（扩展） | 获取到期卡片队列 | 新增可选查询参数 `?tag=<考点标签>`，支持从木桶短板一键定向刷卡 |
+| `POST /api/zikao-workbench/prompts/build`（扩展） | 生成助教指令 | 自动读取 `preferences.tutorStyle`（也支持请求体显式传 `tutorStyle` 覆盖） |
+| `POST /api/zikao-workbench/kb/ai-action`（扩展） | 知识库 AI 动作 | `outline` 与 `quiz` 动作自动应用当前 `tutorStyle` |
+
+---
+
+## 10. v1.3.0 路线图预留（本阶段暂不实现）
+
+- **独立「模拟测验」Tab**：支持 AI 组卷（按科目 / 木桶短板考点 / 知识库文档）与本地快速抽考（零模型离线可用），客观题本地确定性判分，主观题支持 AI 按采分点批改（沿用当前助教风格）或对照自评。
+- **错题入库策略可配置**：复用 v1.2.0 预留的 `preferences.quizWrongImportMode`（`confirm` 结算页默认勾选确认批量入库 vs `auto` 交卷判错自动写入 `错题本.md`）。

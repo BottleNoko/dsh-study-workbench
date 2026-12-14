@@ -2,6 +2,51 @@ import { WorkbenchError } from './workspace.js'
 
 const ACTIONS = new Set(['teach_today', 'quiz_today', 'review_mistakes', 'weekly_retro', 'variant_question', 'split_to_cards'])
 
+export const TUTOR_STYLES = Object.freeze({
+  direct: Object.freeze({
+    key: 'direct',
+    label: '直讲',
+    shortDesc: '教材口径 + 采分关键词 + 易混坑',
+    instruction: '【助教风格：直讲】直接给出教材标准口径、加粗采分关键词与易混坑点，结构紧凑、少废话、不绕弯。',
+    quizInstruction: '【命题与解析风格：直讲】题干紧扣教材核心定义，explanation 直接列出采分关键词与易混辨析。',
+  }),
+  socratic: Object.freeze({
+    key: 'socratic',
+    label: '引导',
+    shortDesc: '苏格拉底分步提问，启发思考',
+    instruction: '【助教风格：引导】采用苏格拉底式启发教学：不要一次性剧透全部答案，每次先提出 1 个由浅入深的引导问题让我思考作答，再根据我的回答逐步展开核心采分点。',
+    quizInstruction: '【命题与解析风格：引导】仍必须一次性完整输出全部 3 道题及标准 JSON 字段；在 explanation 中采用「先给思考线索/反问提示 → 再落到标准采分点」的启发式解析。',
+  }),
+  exam: Object.freeze({
+    key: 'exam',
+    label: '实战',
+    shortDesc: '真题命题视角 + 阅卷踩分模板',
+    instruction: '【助教风格：实战】以考试命题与阅卷老师视角展开：明确每条要点的分值权重、标准答题模板、高频干扰项与常见扣分陷阱。',
+    quizInstruction: '【命题与解析风格：实战】贴近真题干扰项设计，explanation 按阅卷踩分点拆解并标注高频扣分陷阱。',
+  }),
+})
+
+export function resolveTutorStyle(style, { strict = false } = {}) {
+  if (!strict && (style === undefined || style === null || style === '')) return 'direct'
+  if (typeof style !== 'string') {
+    throw new WorkbenchError('INVALID_INPUT', 'tutorStyle 必须为字符串（仅支持 direct / socratic / exam）', 400)
+  }
+  if (!Object.hasOwn(TUTOR_STYLES, style)) {
+    throw new WorkbenchError('INVALID_INPUT', `不支持的助教风格: ${style}（仅支持 direct / socratic / exam）`, 400)
+  }
+  return style
+}
+
+export function getTutorStyleInstruction(style) {
+  const key = resolveTutorStyle(style)
+  return TUTOR_STYLES[key].instruction
+}
+
+export function getQuizStyleInstruction(style) {
+  const key = resolveTutorStyle(style)
+  return TUTOR_STYLES[key].quizInstruction
+}
+
 function pickTargetCourse(profile, today, courseCode) {
   if (courseCode) {
     const found = (profile.courses || []).find((c) => c.code === courseCode)
@@ -27,11 +72,14 @@ export function buildAssistantPrompt({
   courseCode = '',
   mistake = null,
   sourceText = '',
+  tutorStyle = 'direct',
 }) {
   if (!ACTIONS.has(action)) {
     throw new WorkbenchError('INVALID_ACTION', `不支持的指令类型: ${action}`, 400)
   }
 
+  const resolvedStyle = resolveTutorStyle(tutorStyle)
+  const styleLine = TUTOR_STYLES[resolvedStyle].instruction
   const course = pickTargetCourse(profile, today, courseCode)
   const header = `【自考工作台上下文】${today.date}（${today.weekdayCN} / W${today.weekNo}），距「${profile.examTarget.label}」还有 ${today.daysToExam} 天；今日已专注 ${today.focusMinutes} 分钟，到期背诵卡 ${dueCount} 张，待复盘错题 ${pendingMistakes.length} 道。`
 
@@ -41,6 +89,7 @@ export function buildAssistantPrompt({
     }
     return [
       header,
+      styleLine,
       `请针对我下面这道历史错题，帮我出 **2 道同类变式题**（同考点或同易混维度，换题干角度/换干扰项，避免我只是死记原题选项）：`,
       `- 课程与题型：${mistake.course} · ${mistake.questionType}`,
       `- 考点：${mistake.topic}`,
@@ -73,6 +122,7 @@ export function buildAssistantPrompt({
   if (action === 'teach_today') {
     return [
       header,
+      styleLine,
       `请作为我的自考助教，按「五段式」讲今天「${course.code} ${course.name}」的核心考点：`,
       '1. 考纲定位（必考/理解/了解 + 章节）；',
       '2. 一句话框架；',
@@ -86,6 +136,7 @@ export function buildAssistantPrompt({
   if (action === 'quiz_today') {
     return [
       header,
+      styleLine,
       `请按自考真实题型，针对「${course.code} ${course.name}」当前进度出 3 道题（例如 2 道单选/多选 + 1 道名词解释或简答）：`,
       '- 一次只出题，先不要给答案，等我作答；',
       '- 我作答后，请严格按「采分点」逐条批改并指出漏答/错答点；',
@@ -100,6 +151,7 @@ export function buildAssistantPrompt({
       : '（当前暂无待复盘错题，请从近期重点章节挑 3 道高频易错题抽测我）'
     return [
       header,
+      styleLine,
       '请带我进行错题回炉抽测，逐题发问、等我口述/默写后再按采分点批改：',
       listText,
       '每答对一题请提醒我在工作台标记为「已掌握」；仍漏采分点的请帮我拆成单考点背诵卡。',
@@ -109,6 +161,7 @@ export function buildAssistantPrompt({
   // weekly_retro
   return [
     header,
+    styleLine,
     `本周（W${today.weekNo}）已完成专注 ${today.weekFocusMinutes} 分钟，活跃学习 ${today.weekActiveDays} 天，当前待复盘错题 ${pendingMistakes.length} 道。`,
     '请帮我做本周日复盘，输出三部分：',
     '1. 本周计划完成度与主要偏差原因（不写空泛鼓励）；',
