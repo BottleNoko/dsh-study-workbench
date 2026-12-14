@@ -1,0 +1,1613 @@
+/**
+ * DSH 自考工作台 · Client 面板（@local/zikao-workbench）
+ * 严格与旧版 study-dashboard 隔离：NS=zikao-workbench / PANEL_ID=zikao-workbench / CSS 前缀 zw-
+ */
+window.__ModuleLoader__.load({
+  id: '@local/zikao-workbench',
+  factory(require) {
+    const React = require('react')
+    const { useState, useEffect, useRef, useCallback } = React
+    const h = React.createElement
+
+    const NS = 'zikao-workbench'
+    const PANEL_ID = 'zikao-workbench'
+    const API = '/api/zikao-workbench'
+    const POMODORO_SEC = 25 * 60
+
+    const zh = {
+      panel: '自考工作台',
+      title: '自考工作台',
+      tabToday: '今日驾驶舱',
+      tabCards: '卡片复习',
+      tabMistakes: '错题本',
+      tabPlan: '考期与配置',
+      refresh: '刷新',
+    }
+    const en = {
+      panel: 'Zikao',
+      title: 'Zikao Workbench',
+      tabToday: 'Today',
+      tabCards: 'SM-2 Cards',
+      tabMistakes: 'Mistakes',
+      tabPlan: 'Plan & Config',
+      refresh: 'Refresh',
+    }
+
+    let say = (k) => zh[k] || k
+    const T = (k) => {
+      try {
+        const v = say(k)
+        return v && v !== k ? v : zh[k] || k
+      } catch {
+        return zh[k] || k
+      }
+    }
+
+    function injectCss() {
+      if (document.querySelector('style[data-plugin-css="zikao-workbench/panel.css"]')) return
+      const style = document.createElement('style')
+      style.setAttribute('data-plugin-css', 'zikao-workbench/panel.css')
+      style.textContent = `
+        .zw-page { width: 100%; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; color: var(--dsw-alias-label-primary, #1f2937); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+        .zw-root { padding: 20px 24px 72px; max-width: 960px; margin: 0 auto; box-sizing: border-box; }
+        .zw-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+        .zw-title { font-size: 20px; font-weight: 700; margin: 0; }
+        .zw-sub { font-size: 13px; color: var(--dsw-alias-label-secondary, #6b7280); margin-top: 2px; }
+        .zw-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.2)); padding-bottom: 10px; margin-bottom: 18px; flex-wrap: wrap; }
+        .zw-tab { border: 1px solid transparent; background: transparent; color: var(--dsw-alias-label-secondary, #6b7280); padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 13.5px; font-weight: 500; }
+        .zw-tab.active { background: var(--dsw-alias-bg-layer-2, rgba(99,102,241,0.12)); color: var(--dsw-alias-label-primary, #111827); border-color: var(--dsw-alias-border-l1, rgba(99,102,241,0.35)); }
+        .zw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+        .zw-card { background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.06)); border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18)); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+        .zw-card-title { font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+        .zw-kpi-val { font-size: 24px; font-weight: 700; line-height: 1.2; }
+        .zw-kpi-label { font-size: 12px; color: var(--dsw-alias-label-secondary, #6b7280); margin-top: 4px; }
+        .zw-btn { border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3)); background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.1)); color: inherit; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+        .zw-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .zw-btn-primary { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+        .zw-btn-warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.5); color: #d97706; }
+        .zw-block { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18)); margin-bottom: 8px; cursor: pointer; flex-wrap: wrap; }
+        .zw-block.done { opacity: 0.68; text-decoration: line-through; }
+        .zw-pill { display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.15)); }
+        .zw-timer-clock { font-size: 36px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 1px; margin: 8px 0 12px; }
+        .zw-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .zw-input { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3)); background: transparent; color: inherit; font-size: 13px; }
+        .zw-toast { position: fixed; right: 24px; bottom: 24px; z-index: 9999; pointer-events: none; max-width: 360px; padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 500; background: #1f2937; color: #f9fafb; box-shadow: 0 8px 24px rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.12); }
+        .zw-error { padding: 14px; border-radius: 10px; border: 1px solid rgba(239,68,68,0.4); background: rgba(239,68,68,0.08); color: #ef4444; }
+        .zw-warn-box { padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); margin-bottom: 14px; font-size: 12.5px; }
+        .zw-flashcard { border: 1px solid var(--dsw-alias-border-l1, rgba(99,102,241,0.35)); border-radius: 14px; padding: 22px 20px; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.05)); margin-bottom: 14px; }
+        .zw-flash-q { font-size: 18px; font-weight: 600; line-height: 1.5; margin: 12px 0 16px; }
+        .zw-flash-a { white-space: pre-wrap; line-height: 1.7; padding: 14px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.08)); margin-bottom: 16px; font-size: 14px; }
+        .zw-rate-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+        .zw-rate-btn { padding: 10px 8px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3)); cursor: pointer; background: transparent; color: inherit; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 13px; font-weight: 600; }
+        .zw-rate-sub { font-size: 11px; font-weight: 400; opacity: 0.75; }
+        .zw-rate-1 { border-color: rgba(239,68,68,0.5); color: #ef4444; }
+        .zw-rate-3 { border-color: rgba(245,158,11,0.5); color: #d97706; }
+        .zw-rate-4 { border-color: rgba(16,185,129,0.5); color: #10b981; }
+        .zw-rate-5 { border-color: rgba(79,70,229,0.5); color: #6366f1; }
+        .zw-textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3)); background: transparent; color: inherit; font-size: 13px; font-family: inherit; resize: vertical; }
+        .zw-mistake-item { border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.2)); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.04)); }
+        .zw-status-pending { background: rgba(239,68,68,0.14); color: #ef4444; }
+        .zw-status-reviewing { background: rgba(245,158,11,0.16); color: #d97706; }
+        .zw-status-mastered { background: rgba(16,185,129,0.16); color: #10b981; }
+        .zw-prompt-box { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.08)); font-size: 12.5px; white-space: pre-wrap; line-height: 1.6; max-height: 220px; overflow: auto; }
+        .zw-orig-q { margin: 6px 0 10px; padding: 10px 12px; border-left: 3px solid #6366f1; border-radius: 6px; background: var(--dsw-alias-bg-layer-2, rgba(99,102,241,0.06)); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; }
+      `
+      document.head.appendChild(style)
+    }
+
+    async function apiFetch(path, options = {}) {
+      const res = await fetch(`${API}${path}`, {
+        headers: { 'content-type': 'application/json' },
+        ...options,
+      })
+      const payload = await res.json()
+      if (!payload || payload.ok !== true) {
+        const err = new Error(payload?.error?.message || `请求失败 (${res.status})`)
+        err.code = payload?.error?.code || 'HTTP_ERROR'
+        err.status = res.status
+        throw err
+      }
+      return payload.data
+    }
+
+    function MarkIcon(props) {
+      const size = props?.size || 20
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+        h('path', { d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20' }),
+        h('path', { d: 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' }),
+        h('path', { d: 'M9 7h6' }),
+        h('path', { d: 'M9 11h6' }),
+        h('path', { d: 'M9 15h4' }),
+      )
+    }
+
+    class WorkbenchErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+      render() {
+        if (this.state.error) {
+          return h(
+            'div',
+            { className: 'zw-page' },
+            h(
+              'div',
+              { className: 'zw-root' },
+              h(
+                'div',
+                { className: 'zw-error' },
+                h('strong', null, '自考工作台渲染异常：'),
+                String(this.state.error?.message || this.state.error),
+              ),
+              h('button', { className: 'zw-btn', style: { marginTop: 12 }, onClick: () => this.setState({ error: null }) }, '重新加载面板'),
+            ),
+          )
+        }
+        return this.props.children
+      }
+    }
+
+    const SAMPLE_CARDS = [
+      { courseCode: '00037', tag: '绪论·美学学科', question: '鲍姆嘉通于哪一年出版《美学》，标志美学成为独立学科？', answer: '1750 年（被尊为「美学之父」）。' },
+      { courseCode: '00037', tag: '绪论·美学学科', question: '鲍姆嘉通把美学界定为研究什么的学科？', answer: '研究「感性认识」的学科（又称「感性学」）。' },
+      { courseCode: '00538', tag: '先秦·诗经', question: '《诗经》现存共有多少篇？（考试标准口径）', answer: '305 篇（另有笙诗 6 篇有目无辞）。' },
+      { courseCode: '00538', tag: '先秦·诗经', question: '《诗经》按音乐性质分为哪三类？', answer: '风、雅、颂。' },
+      { courseCode: '00541', tag: '导论·语言符号', question: '语言定义里最容易漏掉的核心定语是什么？', answer: '「音义结合的」符号系统。' },
+    ]
+
+    const SAMPLE_MISTAKES = [
+      {
+        course: '00037 美学',
+        questionType: '多选',
+        topic: '美学研究对象四说',
+        originalQuestion: '在美学史上，关于美学研究对象的主要代表性观点包括（ ）\nA. 研究美和美的规律\nB. 研究艺术\nC. 研究审美经验和审美心理\nD. 研究人和现实之间的审美关系',
+        myAnswer: '选 BCD（漏选 A“美和美的规律”）',
+        standardAnswer: 'ABCD：①美和美的规律 ②艺术 ③审美经验和审美心理 ④人和现实之间的审美关系',
+        reason: '四说记不全，多选少选不得分',
+      },
+      {
+        course: '00538 中国古代文学史（一）',
+        questionType: '单选',
+        topic: '“楚辞尚神理，汉赋尚事实”出处',
+        originalQuestion: '提出“楚辞尚神理，汉赋尚事实”这一著名论断的清代学者是（ ）\nA. 刘勰\nB. 刘向\nC. 刘熙载\nD. 王逸',
+        myAnswer: '选 B 刘向',
+        standardAnswer: 'C 刘熙载《艺概》（注意区分：刘向编《楚辞》、刘勰著《文心雕龙》）',
+        reason: '三个“刘”姓人物混淆',
+      },
+    ]
+
+    const STATUS_LABEL = { pending: '待复盘', reviewing: '重做中', mastered: '已掌握' }
+    const WEEKDAY_LABELS = { '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五', '6': '周六', '7': '周日' }
+    const QUESTION_TYPES = ['单选', '多选', '名词解释', '简答', '论述', '作品分析', '口述回炉', '自测']
+
+    function splitAnswerPoints(answer) {
+      const lines = String(answer || '').split('\n').map((s) => s.trim()).filter(Boolean)
+      return lines.length > 0 ? lines : ['（暂无答案）']
+    }
+
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text)
+          return true
+        }
+      } catch {
+        // fallback below
+      }
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+        return ok
+      } catch {
+        return false
+      }
+    }
+
+    function WarningsBox({ warnings }) {
+      if (!Array.isArray(warnings) || warnings.length === 0) return null
+      return h(
+        'details',
+        { className: 'zw-warn-box' },
+        h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, `数据提示 / 告警（${warnings.length} 条）`),
+        h('ul', { style: { margin: '8px 0 0 18px', padding: 0 } }, warnings.map((w, i) => h('li', { key: i }, w))),
+      )
+    }
+
+    function FocusTimerCard({ courses, timer, setTimer, elapsedSec, onSave, saving }) {
+      const displaySec = timer.mode === 'pomodoro' ? Math.max(0, POMODORO_SEC - elapsedSec) : elapsedSec
+      const mm = String(Math.floor(displaySec / 60)).padStart(2, '0')
+      const ss = String(displaySec % 60).padStart(2, '0')
+
+      function toggleRun() {
+        if (timer.running) {
+          const delta = timer.startedAt ? Math.floor((Date.now() - timer.startedAt) / 1000) : 0
+          setTimer((t) => ({ ...t, running: false, startedAt: null, accumulatedSec: t.accumulatedSec + Math.max(0, delta) }))
+        } else {
+          setTimer((t) => ({ ...t, running: true, startedAt: Date.now(), autoSubmitted: false }))
+        }
+      }
+
+      function switchMode(nextMode) {
+        setTimer((t) => ({ ...t, mode: nextMode, running: false, startedAt: null, accumulatedSec: 0, autoSubmitted: false }))
+      }
+
+      function resetTimer() {
+        setTimer((t) => ({ ...t, running: false, startedAt: null, accumulatedSec: 0, autoSubmitted: false }))
+      }
+
+      return h(
+        'div',
+        { className: 'zw-card' },
+        h(
+          'div',
+          { className: 'zw-card-title' },
+          h('span', null, '专注计时器（切换标签页自动保持计时）'),
+          h(
+            'div',
+            { className: 'zw-row' },
+            h('button', { className: `zw-btn ${timer.mode === 'pomodoro' ? 'zw-btn-primary' : ''}`, onClick: () => switchMode('pomodoro') }, '番茄 25 分钟'),
+            h('button', { className: `zw-btn ${timer.mode === 'stopwatch' ? 'zw-btn-primary' : ''}`, onClick: () => switchMode('stopwatch') }, '正计时'),
+          ),
+        ),
+        h('div', { className: 'zw-timer-clock' }, `${mm}:${ss}`),
+        h(
+          'div',
+          { className: 'zw-row', style: { marginBottom: 10 } },
+          h(
+            'select',
+            { className: 'zw-input', value: timer.courseCode, onChange: (e) => setTimer((t) => ({ ...t, courseCode: e.target.value })) },
+            (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+            h('option', { value: 'ENGLISH' }, '英语词汇 / 听力'),
+          ),
+          h('input', {
+            className: 'zw-input',
+            placeholder: '本次学习备注（选填）',
+            value: timer.note,
+            onChange: (e) => setTimer((t) => ({ ...t, note: e.target.value })),
+            style: { flex: 1, minWidth: 160 },
+          }),
+        ),
+        h(
+          'div',
+          { className: 'zw-row' },
+          h('button', { className: 'zw-btn zw-btn-primary', onClick: toggleRun }, timer.running ? '暂停' : elapsedSec > 0 ? '继续' : '开始专注'),
+          h('button', { className: 'zw-btn', disabled: elapsedSec < 1 || saving, onClick: () => onSave(false) }, saving ? '保存中…' : '结束并打卡记录'),
+          h('button', { className: 'zw-btn', disabled: elapsedSec === 0, onClick: resetTimer }, '重置'),
+        ),
+      )
+    }
+
+    function AssistantPromptsCard({ courses, onNotify }) {
+      const [courseCode, setCourseCode] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [preview, setPreview] = useState('')
+
+      const buttons = [
+        ['teach_today', '五段式讲今日考点'],
+        ['quiz_today', '按进度出 3 题验收'],
+        ['review_mistakes', '错题回炉抽测'],
+        ['weekly_retro', '生成本周日复盘'],
+      ]
+
+      async function handleGenerate(action) {
+        setBusy(true)
+        try {
+          const res = await apiFetch('/prompts/build', {
+            method: 'POST',
+            body: JSON.stringify({ action, courseCode }),
+          })
+          setPreview(res.prompt)
+          const copied = await copyText(res.prompt)
+          onNotify(copied ? '助教指令已复制到剪贴板，去对话栏直接粘贴发送即可' : '指令已生成，请从下方预览框复制')
+        } catch (err) {
+          onNotify(`生成失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h(
+        'div',
+        { className: 'zw-card' },
+        h(
+          'div',
+          { className: 'zw-card-title' },
+          h('span', null, 'AI 助教快捷指令（一键复制发给 DSH 对话）'),
+          h(
+            'select',
+            { className: 'zw-input', value: courseCode, onChange: (e) => setCourseCode(e.target.value) },
+            h('option', { value: '' }, '自动按今日课表选科'),
+            (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'zw-row' },
+          buttons.map(([action, label]) =>
+            h('button', { key: action, className: 'zw-btn', disabled: busy, onClick: () => handleGenerate(action) }, label),
+          ),
+        ),
+        preview
+          ? h(
+              'div',
+              null,
+              h('div', { className: 'zw-prompt-box' }, preview),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginTop: 8 } },
+                h('button', { className: 'zw-btn zw-btn-primary', onClick: async () => { const ok = await copyText(preview); onNotify(ok ? '已重新复制' : '复制失败') } }, '再次复制'),
+                h('button', { className: 'zw-btn', onClick: () => setPreview('') }, '收起预览'),
+              ),
+            )
+          : null,
+      )
+    }
+
+    function CardsReviewTab({ courses, reviewEngine, refreshTick, onNotify, onOverviewChanged }) {
+      const [courseFilter, setCourseFilter] = useState('')
+      const [includeAll, setIncludeAll] = useState(false)
+      const [queue, setQueue] = useState({ totalCards: 0, dueCount: 0, matchedCount: 0, items: [], warnings: [] })
+      const [loading, setLoading] = useState(true)
+      const [loadError, setLoadError] = useState(null)
+      const [revealedCount, setRevealedCount] = useState(0)
+      const [submitting, setSubmitting] = useState(false)
+      const [showCreate, setShowCreate] = useState(false)
+      const [showBatch, setShowBatch] = useState(false)
+      const [newCourse, setNewCourse] = useState(courses?.[0]?.code || '')
+      const [newTag, setNewTag] = useState('')
+      const [newQ, setNewQ] = useState('')
+      const [newA, setNewA] = useState('')
+      const [batchCourse, setBatchCourse] = useState(courses?.[0]?.code || '')
+      const [batchTag, setBatchTag] = useState('')
+      const [batchText, setBatchText] = useState('')
+      const [sourceMaterial, setSourceMaterial] = useState('')
+
+      const fetchQueue = useCallback(async () => {
+        setLoading(true)
+        setLoadError(null)
+        try {
+          const qs = new URLSearchParams()
+          if (courseFilter) qs.set('course', courseFilter)
+          if (includeAll) qs.set('includeAll', 'true')
+          const res = await apiFetch(`/cards/due?${qs.toString()}`)
+          setQueue(res)
+          setRevealedCount(0)
+        } catch (err) {
+          setLoadError(err.message)
+        } finally {
+          setLoading(false)
+        }
+      }, [courseFilter, includeAll])
+
+      useEffect(() => {
+        fetchQueue()
+      }, [fetchQueue, refreshTick])
+
+      const current = queue.items[0] || null
+      const answerPoints = current ? splitAnswerPoints(current.answer) : []
+      const allRevealed = answerPoints.length > 0 && revealedCount >= answerPoints.length
+      const answerTooLong = newA.trim().length > 100 || newA.split('\n').filter((l) => l.trim()).length > 3
+
+      async function handleRate(quality) {
+        if (!current || submitting) return
+        setSubmitting(true)
+        try {
+          const res = await apiFetch('/cards/review', {
+            method: 'POST',
+            body: JSON.stringify({ cardId: current.cardId, quality }),
+          })
+          onNotify(`已评分 · 下次复习：${res.sm2.dueDate}（间隔 ${res.sm2.intervalDays} 天）`)
+          await fetchQueue()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`评分失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function saveNewCard(keepOpen) {
+        if (!newCourse || !newQ.trim() || !newA.trim()) return
+        setSubmitting(true)
+        try {
+          await apiFetch('/cards/create', {
+            method: 'POST',
+            body: JSON.stringify({
+              courseCode: newCourse,
+              tag: newTag.trim() || '工作台新增',
+              question: newQ.trim(),
+              answer: newA.trim(),
+            }),
+          })
+          setNewQ('')
+          setNewA('')
+          if (!keepOpen) setShowCreate(false)
+          onNotify(keepOpen ? '已保存，可继续录入下一个知识点' : '已新增背诵卡并写入对应科目的 背诵卡.md')
+          await fetchQueue()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`新增失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function handleSwitchEngine(nextEngine) {
+        if (nextEngine === reviewEngine || submitting) return
+        setSubmitting(true)
+        try {
+          await apiFetch('/profile/review-engine', { method: 'PUT', body: JSON.stringify({ reviewEngine: nextEngine }) })
+          onNotify(nextEngine === 'fsrs' ? '已切换为 FSRS 记忆曲线引擎（动态稳定度 S / 难度 D）' : '已切换为经典 SM-2 引擎')
+          await onOverviewChanged()
+          await fetchQueue()
+        } catch (err) {
+          onNotify(`切换引擎失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function handleAiSplitAndImport() {
+        if (!sourceMaterial.trim()) {
+          onNotify('请先粘贴一段教材或考纲文字')
+          return
+        }
+        setSubmitting(true)
+        try {
+          const res = await apiFetch('/ai/split-cards', {
+            method: 'POST',
+            body: JSON.stringify({
+              courseCode: batchCourse,
+              defaultTag: batchTag.trim() || 'AI拆卡',
+              sourceText: sourceMaterial.trim(),
+              autoImport: true,
+            }),
+          })
+          setSourceMaterial('')
+          setShowBatch(false)
+          onNotify(`AI 拆卡完成并直接入库：新增 ${res.addedCount} 张，跳过重复 ${res.skippedCount} 张`)
+          await fetchQueue()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`AI 直连拆卡失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function handleSplitMaterialPrompt() {
+        if (!sourceMaterial.trim()) {
+          onNotify('请先粘贴一段教材或考纲文字')
+          return
+        }
+        setSubmitting(true)
+        try {
+          const res = await apiFetch('/prompts/build', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'split_to_cards', courseCode: batchCourse, sourceText: sourceMaterial.trim() }),
+          })
+          const copied = await copyText(res.prompt)
+          onNotify(copied ? 'AI 拆卡指令已复制，发给 DSH 助教后把生成的 Q/A 贴回下方即可批量导入' : '指令已生成')
+        } catch (err) {
+          onNotify(`生成失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function handleBatchImport(e) {
+        e.preventDefault()
+        if (!batchCourse || !batchText.trim()) return
+        setSubmitting(true)
+        try {
+          const res = await apiFetch('/cards/batch-create', {
+            method: 'POST',
+            body: JSON.stringify({ courseCode: batchCourse, defaultTag: batchTag.trim() || '批量导入', rawText: batchText }),
+          })
+          setBatchText('')
+          setShowBatch(false)
+          onNotify(`批量导入成功：新增 ${res.addedCount} 张，跳过重复 ${res.skippedCount} 张`)
+          await fetchQueue()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`批量导入失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function handleSeedSamples() {
+        setSubmitting(true)
+        let added = 0
+        let dup = 0
+        let failed = 0
+        for (const item of SAMPLE_CARDS) {
+          try {
+            await apiFetch('/cards/create', { method: 'POST', body: JSON.stringify(item) })
+            added += 1
+          } catch (err) {
+            if (err.code === 'DUPLICATE_CARD') dup += 1
+            else failed += 1
+          }
+        }
+        setSubmitting(false)
+        onNotify(`示例卡导入完成：新增 ${added} 张，已存在 ${dup} 张${failed > 0 ? `，失败 ${failed} 张` : ''}`)
+        await fetchQueue()
+        await onOverviewChanged()
+      }
+
+      return h(
+        'div',
+        null,
+        h(WarningsBox, { warnings: queue.warnings }),
+        h(
+          'div',
+          { className: 'zw-card' },
+          h(
+            'div',
+            { className: 'zw-row', style: { justifyContent: 'space-between' } },
+            h(
+              'div',
+              { className: 'zw-row' },
+              h(
+                'select',
+                { className: 'zw-input', value: courseFilter, onChange: (e) => setCourseFilter(e.target.value) },
+                h('option', { value: '' }, '全部科目'),
+                (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+              ),
+              h(
+                'label',
+                { className: 'zw-row', style: { fontSize: 13, cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: includeAll, onChange: (e) => setIncludeAll(e.target.checked) }),
+                '显示未到期卡片',
+              ),
+              h('span', { className: 'zw-pill' }, `当前筛选到期 ${queue.dueCount} / 总计 ${queue.totalCards}`),
+            ),
+            h(
+              'div',
+              { className: 'zw-row' },
+              h(
+                'select',
+                {
+                  className: 'zw-input',
+                  value: reviewEngine || 'sm2',
+                  title: '记忆调度算法',
+                  onChange: (e) => handleSwitchEngine(e.target.value),
+                },
+                h('option', { value: 'sm2' }, '算法：SM-2'),
+                h('option', { value: 'fsrs' }, '算法：FSRS 曲线'),
+              ),
+              h('button', { className: 'zw-btn', onClick: () => { setShowBatch((v) => !v); setShowCreate(false) } }, showBatch ? '收起批量/拆卡' : 'AI 拆卡 / 批量导入'),
+              h('button', { className: 'zw-btn zw-btn-primary', onClick: () => { setShowCreate((v) => !v); setShowBatch(false) } }, showCreate ? '收起表单' : '+ 新增背诵卡'),
+            ),
+          ),
+        ),
+        showBatch
+          ? h(
+              'div',
+              { className: 'zw-card' },
+              h('div', { className: 'zw-card-title' }, '教材段落 → AI 一键拆成单考点卡片（直连 DSH 模型，无需复制粘贴）'),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: batchCourse, onChange: (e) => setBatchCourse(e.target.value) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                ),
+                h('input', { className: 'zw-input', placeholder: '默认章节标签（如：第二章·审美活动）', value: batchTag, onChange: (e) => setBatchTag(e.target.value), style: { flex: 1 } }),
+              ),
+              h('textarea', {
+                className: 'zw-textarea',
+                rows: 4,
+                placeholder: '把教材/笔记/考纲段落直接贴在这里，点下方蓝色按钮，AI 自动拆成一卡一考点并直接入库…',
+                value: sourceMaterial,
+                onChange: (e) => setSourceMaterial(e.target.value),
+                style: { marginBottom: 8 },
+              }),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 10 } },
+                h('button', { className: 'zw-btn zw-btn-primary', type: 'button', disabled: submitting, onClick: handleAiSplitAndImport }, submitting ? 'AI 正在拆卡入库…' : 'AI 一键拆卡并直接入库'),
+                h('button', { className: 'zw-btn', type: 'button', disabled: submitting, onClick: handleSplitMaterialPrompt }, '兜底：仅复制指令'),
+              ),
+              h(
+                'details',
+                { style: { marginTop: 6 } },
+                h('summary', { className: 'zw-sub', style: { cursor: 'pointer' } }, '高级：手动粘贴已有 Q: / A: 文本批量导入'),
+                h(
+                  'form',
+                  { onSubmit: handleBatchImport, style: { marginTop: 8 } },
+                  h('textarea', {
+                    className: 'zw-textarea',
+                    rows: 4,
+                    placeholder: '粘贴多组 Q: / A: 卡片文本（支持 ## 标签、多张连贴）',
+                    value: batchText,
+                    onChange: (e) => setBatchText(e.target.value),
+                    style: { marginBottom: 8 },
+                  }),
+                  h('button', { className: 'zw-btn', type: 'submit', disabled: submitting }, submitting ? '导入中…' : '批量导入并去重'),
+                ),
+              ),
+            )
+          : null,
+        showCreate
+          ? h(
+              'form',
+              { className: 'zw-card', onSubmit: (e) => { e.preventDefault(); saveNewCard(false) } },
+              h('div', { className: 'zw-card-title' }, '新增原子化背诵卡（一卡只问 1 个知识点）'),
+              h('div', { className: 'zw-sub', style: { marginBottom: 10 } }, '原则：一个问题只考一个采分点，答案尽量 1~2 句；多个考点请点「保存并继续加下一张」拆开背。'),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: newCourse, onChange: (e) => setNewCourse(e.target.value) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                ),
+                h('input', { className: 'zw-input', placeholder: '标签 / 章节（如：先秦·诗经）', value: newTag, onChange: (e) => setNewTag(e.target.value), style: { flex: 1 } }),
+              ),
+              h('input', { className: 'zw-input', placeholder: '问题（Q：只问 1 个具体知识点）', value: newQ, onChange: (e) => setNewQ(e.target.value), style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
+              h('textarea', { className: 'zw-textarea', rows: 3, placeholder: '采分点答案（A：简短直给，1~2 行最佳）', value: newA, onChange: (e) => setNewA(e.target.value), style: { marginBottom: 8 } }),
+              answerTooLong ? h('div', { className: 'zw-sub', style: { color: '#d97706', marginBottom: 8 } }, '提示：这条答案知识点偏多，建议拆成 2~3 张独立短卡。') : null,
+              h(
+                'div',
+                { className: 'zw-row' },
+                h('button', { className: 'zw-btn zw-btn-primary', type: 'submit', disabled: submitting }, submitting ? '保存中…' : '保存卡片'),
+                h('button', { className: 'zw-btn', type: 'button', disabled: submitting, onClick: () => saveNewCard(true) }, '保存并继续加下一张'),
+              ),
+            )
+          : null,
+        loadError
+          ? h('div', { className: 'zw-error' }, `加载卡片失败：${loadError}`, h('button', { className: 'zw-btn', style: { marginLeft: 10 }, onClick: fetchQueue }, '重试'))
+          : loading
+            ? h('div', { className: 'zw-card' }, '正在加载到期卡片…')
+            : current
+              ? h(
+                  'div',
+                  { className: 'zw-flashcard' },
+                  h(
+                    'div',
+                    { className: 'zw-row', style: { justifyContent: 'space-between' } },
+                    h(
+                      'div',
+                      { className: 'zw-row' },
+                      h('span', { className: 'zw-pill' }, `${current.courseCode} ${current.courseName || ''}`),
+                      h('span', { className: 'zw-pill' }, current.tag),
+                      h(
+                        'span',
+                        { className: 'zw-pill' },
+                        current.isNew
+                          ? '新卡'
+                          : current.sm2.engine === 'fsrs' && current.sm2.stability
+                            ? `FSRS · 复习 ${current.sm2.repetitions} 次 · 稳定度 ${current.sm2.stability}天 / 难度 ${current.sm2.difficulty}`
+                            : `SM-2 · 复习 ${current.sm2.repetitions} 次 · EF ${current.sm2.easeFactor}`,
+                      ),
+                    ),
+                    h('span', { className: 'zw-sub' }, `队列剩余 ${queue.matchedCount ?? queue.items.length} 张`),
+                  ),
+                  h('div', { className: 'zw-flash-q' }, current.question),
+                  revealedCount > 0
+                    ? h(
+                        'div',
+                        { className: 'zw-flash-a' },
+                        answerPoints.slice(0, revealedCount).map((line, idx) =>
+                          h('div', { key: idx, style: { marginBottom: idx < revealedCount - 1 ? 6 : 0 } }, line),
+                        ),
+                      )
+                    : null,
+                  allRevealed
+                    ? h(
+                        'div',
+                        { className: 'zw-rate-grid' },
+                        h('button', { className: 'zw-rate-btn zw-rate-1', disabled: submitting, onClick: () => handleRate(1) }, h('span', null, '忘了'), h('span', { className: 'zw-rate-sub' }, '明天重来')),
+                        h('button', { className: 'zw-rate-btn zw-rate-3', disabled: submitting, onClick: () => handleRate(3) }, h('span', null, '困难'), h('span', { className: 'zw-rate-sub' }, '记起较慢')),
+                        h('button', { className: 'zw-rate-btn zw-rate-4', disabled: submitting, onClick: () => handleRate(4) }, h('span', null, '良好'), h('span', { className: 'zw-rate-sub' }, '正常推进')),
+                        h('button', { className: 'zw-rate-btn zw-rate-5', disabled: submitting, onClick: () => handleRate(5) }, h('span', null, '简单'), h('span', { className: 'zw-rate-sub' }, '拉长间隔')),
+                      )
+                    : h(
+                        'div',
+                        { className: 'zw-row' },
+                        answerPoints.length > 1
+                          ? h(
+                              'button',
+                              { className: 'zw-btn zw-btn-primary', onClick: () => setRevealedCount((c) => Math.min(answerPoints.length, c + 1)) },
+                              revealedCount === 0
+                                ? `逐条显示第 1 / ${answerPoints.length} 条要点`
+                                : `继续显示第 ${revealedCount + 1} / ${answerPoints.length} 条`,
+                            )
+                          : null,
+                        h(
+                          'button',
+                          { className: answerPoints.length > 1 ? 'zw-btn' : 'zw-btn zw-btn-primary', onClick: () => setRevealedCount(answerPoints.length) },
+                          answerPoints.length > 1 ? '一次显示全部答案' : '显示答案',
+                        ),
+                      ),
+                )
+              : h(
+                  'div',
+                  { className: 'zw-card' },
+                  h('div', { className: 'zw-card-title' }, (queue.globalTotalCards ?? queue.totalCards) === 0 ? '当前学习区还没有背诵卡' : '太棒了，当前筛选下到期卡片已全部清空！'),
+                  h('p', { className: 'zw-sub', style: { marginBottom: 12 } }, (queue.globalTotalCards ?? queue.totalCards) === 0 ? '你可以点上方「+ 新增背诵卡」，或导入 5 张单考点示例卡快速体验。' : '勾选上方「显示未到期卡片」可提前复习，或继续去今日驾驶舱打卡。'),
+                  (queue.globalTotalCards ?? queue.totalCards) === 0
+                    ? h('button', { className: 'zw-btn zw-btn-primary', disabled: submitting, onClick: handleSeedSamples }, '导入 5 张单考点示例卡')
+                    : null,
+                ),
+      )
+    }
+
+    function MistakesTab({ courses, refreshTick, onNotify, onOverviewChanged }) {
+      const [courseFilter, setCourseFilter] = useState('')
+      const [statusFilter, setStatusFilter] = useState('')
+      const [typeFilter, setTypeFilter] = useState('')
+      const [keyword, setKeyword] = useState('')
+      const [listData, setListData] = useState({ items: [], summary: { total: 0, pending: 0, reviewing: 0, mastered: 0 }, warnings: [] })
+      const [loading, setLoading] = useState(true)
+      const [loadError, setLoadError] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [showCreate, setShowCreate] = useState(false)
+      const [formCourse, setFormCourse] = useState(courses?.[0] ? `${courses[0].code} ${courses[0].name}` : '')
+      const [formType, setFormType] = useState('单选')
+      const [formTopic, setFormTopic] = useState('')
+      const [formOrigQ, setFormOrigQ] = useState('')
+      const [formMy, setFormMy] = useState('')
+      const [formStd, setFormStd] = useState('')
+      const [formReason, setFormReason] = useState('')
+      const [manualCoursePick, setManualCoursePick] = useState({})
+      const [variantMap, setVariantMap] = useState({})
+      const [variantLoadingId, setVariantLoadingId] = useState('')
+
+      const fetchMistakes = useCallback(async () => {
+        setLoading(true)
+        setLoadError(null)
+        try {
+          const qs = new URLSearchParams()
+          if (courseFilter) qs.set('course', courseFilter)
+          if (statusFilter) qs.set('status', statusFilter)
+          if (typeFilter) qs.set('questionType', typeFilter)
+          if (keyword.trim()) qs.set('q', keyword.trim())
+          const res = await apiFetch(`/mistakes?${qs.toString()}`)
+          setListData(res)
+        } catch (err) {
+          setLoadError(err.message)
+        } finally {
+          setLoading(false)
+        }
+      }, [courseFilter, statusFilter, typeFilter, keyword])
+
+      useEffect(() => {
+        fetchMistakes()
+      }, [fetchMistakes, refreshTick])
+
+      async function handleCreate(e) {
+        e.preventDefault()
+        if (!formTopic.trim() || !formStd.trim()) return
+        setBusy(true)
+        try {
+          await apiFetch('/mistakes/create', {
+            method: 'POST',
+            body: JSON.stringify({
+              course: formCourse || '未分类',
+              questionType: formType,
+              topic: formTopic.trim(),
+              originalQuestion: formOrigQ.trim(),
+              myAnswer: formMy.trim(),
+              standardAnswer: formStd.trim(),
+              reason: formReason.trim(),
+            }),
+          })
+          setFormTopic('')
+          setFormOrigQ('')
+          setFormMy('')
+          setFormStd('')
+          setFormReason('')
+          setShowCreate(false)
+          onNotify('已追加写入 错题本.md')
+          await fetchMistakes()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`新增错题失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleStatus(mistakeId, status) {
+        setBusy(true)
+        try {
+          await apiFetch('/mistakes/status', {
+            method: 'POST',
+            body: JSON.stringify({ mistakeId, status, incrementReview: status !== 'pending' }),
+          })
+          onNotify(`已标记为「${STATUS_LABEL[status]}」`)
+          await fetchMistakes()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`更新失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleToCard(m) {
+        // P1-12：无法自动识别科目时绝不静默落入第一门课，要求用户显式选择
+        const targetCode = m.courseCode || manualCoursePick[m.mistakeId] || ''
+        if (!targetCode) {
+          onNotify('该错题未匹配到配置科目，请先在旁边下拉框选择目标科目再转卡')
+          return
+        }
+        setBusy(true)
+        try {
+          await apiFetch('/mistakes/to-card', {
+            method: 'POST',
+            body: JSON.stringify({
+              mistakeId: m.mistakeId,
+              courseCode: targetCode,
+              tag: `错题转化·${m.questionType}`,
+              question: m.originalQuestion ? `${m.topic}：${m.originalQuestion.split('\n')[0]}` : m.topic,
+              answer: m.standardAnswer,
+            }),
+          })
+          onNotify('已转化为背诵卡并加入 SM-2 复习队列')
+          await fetchMistakes()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`转卡失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleDirectVariant(m) {
+        setVariantLoadingId(m.mistakeId)
+        try {
+          const res = await apiFetch('/ai/variant-question', {
+            method: 'POST',
+            body: JSON.stringify({ mistakeId: m.mistakeId }),
+          })
+          setVariantMap((prev) => ({ ...prev, [m.mistakeId]: res }))
+          onNotify('已生成 2 道同类变式题，直接在下方作答核对吧！')
+        } catch (err) {
+          onNotify(`AI 直连出题失败：${err.message}`)
+        } finally {
+          setVariantLoadingId('')
+        }
+      }
+
+      async function handleVariantPrompt(m) {
+        setBusy(true)
+        try {
+          const res = await apiFetch('/prompts/build', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'variant_question', mistakeId: m.mistakeId }),
+          })
+          const copied = await copyText(res.prompt)
+          onNotify(copied ? '已复制「生成 2 道同类变式题」指令，粘贴给 DSH 助教即可开练' : '指令已生成')
+        } catch (err) {
+          onNotify(`生成变式题指令失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      function handleExportPrint(mode) {
+        const qs = new URLSearchParams()
+        qs.set('mode', mode)
+        if (courseFilter) qs.set('course', courseFilter)
+        if (statusFilter) qs.set('status', statusFilter)
+        if (typeFilter) qs.set('questionType', typeFilter)
+        if (keyword.trim()) qs.set('q', keyword.trim())
+        window.open(`${API}/mistakes/export?${qs.toString()}`, '_blank', 'noopener,noreferrer')
+      }
+
+      async function handleSeedMistakes() {
+        setBusy(true)
+        let added = 0
+        let failed = 0
+        for (const item of SAMPLE_MISTAKES) {
+          try {
+            await apiFetch('/mistakes/create', { method: 'POST', body: JSON.stringify(item) })
+            added += 1
+          } catch {
+            failed += 1
+          }
+        }
+        setBusy(false)
+        onNotify(`示例错题导入完成：成功 ${added} 条${failed > 0 ? `，失败 ${failed} 条` : ''}`)
+        await fetchMistakes()
+        await onOverviewChanged()
+      }
+
+      const { summary } = listData
+
+      return h(
+        'div',
+        null,
+        h(WarningsBox, { warnings: listData.warnings }),
+        h(
+          'div',
+          { className: 'zw-card' },
+          h(
+            'div',
+            { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 8 } },
+            h(
+              'div',
+              { className: 'zw-row' },
+              h('span', { className: 'zw-pill zw-status-pending' }, `待复盘 ${summary.pending}`),
+              h('span', { className: 'zw-pill zw-status-reviewing' }, `重做中 ${summary.reviewing}`),
+              h('span', { className: 'zw-pill zw-status-mastered' }, `已掌握 ${summary.mastered}`),
+            ),
+            h(
+              'div',
+              { className: 'zw-row' },
+              h('button', { className: 'zw-btn', onClick: () => handleExportPrint('practice') }, '打印重做卷'),
+              h('button', { className: 'zw-btn', onClick: () => handleExportPrint('review') }, '导出解析 PDF'),
+              h('button', { className: 'zw-btn zw-btn-primary', onClick: () => setShowCreate((v) => !v) }, showCreate ? '收起表单' : '+ 新增错题'),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zw-row' },
+            h(
+              'select',
+              { className: 'zw-input', value: courseFilter, onChange: (e) => setCourseFilter(e.target.value) },
+              h('option', { value: '' }, '全部科目'),
+              (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+            ),
+            h(
+              'select',
+              { className: 'zw-input', value: typeFilter, onChange: (e) => setTypeFilter(e.target.value) },
+              h('option', { value: '' }, '全部题型'),
+              QUESTION_TYPES.map((t) => h('option', { key: t, value: t }, t)),
+            ),
+            h(
+              'select',
+              { className: 'zw-input', value: statusFilter, onChange: (e) => setStatusFilter(e.target.value) },
+              h('option', { value: '' }, '全部状态'),
+              h('option', { value: 'pending' }, '待复盘'),
+              h('option', { value: 'reviewing' }, '重做中'),
+              h('option', { value: 'mastered' }, '已掌握'),
+            ),
+            h('input', {
+              className: 'zw-input',
+              placeholder: '搜索考点 / 原题 / 采分点 / 失分原因…',
+              value: keyword,
+              onChange: (e) => setKeyword(e.target.value),
+              style: { flex: 1, minWidth: 160 },
+            }),
+          ),
+        ),
+        showCreate
+          ? h(
+              'form',
+              { className: 'zw-card', onSubmit: handleCreate },
+              h('div', { className: 'zw-card-title' }, '新增错题（安全追加至 错题本.md）'),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: formCourse, onChange: (e) => setFormCourse(e.target.value) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: `${c.code} ${c.name}` }, `${c.code} ${c.name}`)),
+                ),
+                h(
+                  'select',
+                  { className: 'zw-input', value: formType, onChange: (e) => setFormType(e.target.value) },
+                  QUESTION_TYPES.map((t) => h('option', { key: t, value: t }, t)),
+                ),
+              ),
+              h('input', { className: 'zw-input', placeholder: '考点 / 短标题（如：美学研究对象四说）', value: formTopic, onChange: (e) => setFormTopic(e.target.value), style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
+              h('textarea', { className: 'zw-textarea', rows: 4, placeholder: '原始题目（粘贴完整题干与 A/B/C/D 选项，方便日后重做）', value: formOrigQ, onChange: (e) => setFormOrigQ(e.target.value), style: { marginBottom: 8 } }),
+              h('input', { className: 'zw-input', placeholder: '我的答案（错在哪）', value: formMy, onChange: (e) => setFormMy(e.target.value), style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
+              h('textarea', { className: 'zw-textarea', rows: 3, placeholder: '正确答案 / 采分点', value: formStd, onChange: (e) => setFormStd(e.target.value), style: { marginBottom: 8 } }),
+              h('input', { className: 'zw-input', placeholder: '失分原因（如：混淆人物 / 漏采分点）', value: formReason, onChange: (e) => setFormReason(e.target.value), style: { width: '100%', boxSizing: 'border-box', marginBottom: 10 } }),
+              h('button', { className: 'zw-btn zw-btn-primary', type: 'submit', disabled: busy }, busy ? '保存中…' : '保存错题'),
+            )
+          : null,
+        loadError
+          ? h('div', { className: 'zw-error' }, `加载错题失败：${loadError}`, h('button', { className: 'zw-btn', style: { marginLeft: 10 }, onClick: fetchMistakes }, '重试'))
+          : loading
+            ? h('div', { className: 'zw-card' }, '正在加载错题本…')
+            : listData.items.length === 0
+              ? h(
+                  'div',
+                  { className: 'zw-card' },
+                  h('div', { className: 'zw-card-title' }, summary.total === 0 ? '当前学习区还没有错题记录' : '没有符合筛选条件的错题'),
+                  summary.total === 0
+                    ? h('button', { className: 'zw-btn zw-btn-primary', disabled: busy, onClick: handleSeedMistakes }, '导入 2 条自考示例错题')
+                    : null,
+                )
+              : listData.items.map((m) =>
+                  h(
+                    'div',
+                    { key: m.mistakeId, className: 'zw-mistake-item' },
+                    h(
+                      'div',
+                      { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 6 } },
+                      h(
+                        'div',
+                        { className: 'zw-row' },
+                        h('span', { className: `zw-pill zw-status-${m.status}` }, STATUS_LABEL[m.status] || m.status),
+                        h('span', { className: 'zw-pill' }, m.course),
+                        h('span', { className: 'zw-pill' }, m.questionType),
+                        h('span', { className: 'zw-sub' }, `${m.date} · 复习 ${m.reviewCount} 次`),
+                      ),
+                      m.convertedCardId ? h('span', { className: 'zw-pill zw-status-mastered' }, '已转背诵卡') : null,
+                    ),
+                    h('div', { style: { fontWeight: 600, fontSize: 15, marginBottom: 6 } }, m.topic),
+                    m.originalQuestion
+                      ? h('div', { className: 'zw-orig-q' }, h('div', { className: 'zw-sub', style: { fontSize: 11.5, marginBottom: 4 } }, '原始题目'), m.originalQuestion)
+                      : null,
+                    h('div', { className: 'zw-sub', style: { marginBottom: 4 } }, `我的作答：${m.myAnswer}`),
+                    h('div', { style: { fontSize: 13.5, lineHeight: 1.5, marginBottom: 4, whiteSpace: 'pre-wrap' } }, `采分点：${m.standardAnswer}`),
+                    h('div', { className: 'zw-sub', style: { marginBottom: 10 } }, `失分原因：${m.reason}`),
+                    h(
+                      'div',
+                      { className: 'zw-row' },
+                      m.status !== 'reviewing' ? h('button', { className: 'zw-btn', disabled: busy, onClick: () => handleStatus(m.mistakeId, 'reviewing') }, '标为重做中') : null,
+                      m.status !== 'mastered'
+                        ? h('button', { className: 'zw-btn zw-btn-primary', disabled: busy, onClick: () => handleStatus(m.mistakeId, 'mastered') }, '标为已掌握')
+                        : h('button', { className: 'zw-btn', disabled: busy, onClick: () => handleStatus(m.mistakeId, 'pending') }, '退回待复盘'),
+                      !m.convertedCardId && !m.courseCode
+                        ? h(
+                            'select',
+                            {
+                              className: 'zw-input',
+                              value: manualCoursePick[m.mistakeId] || '',
+                              onChange: (e) => setManualCoursePick((p) => ({ ...p, [m.mistakeId]: e.target.value })),
+                            },
+                            h('option', { value: '' }, '选择目标科目…'),
+                            (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                          )
+                        : null,
+                      !m.convertedCardId
+                        ? h('button', { className: 'zw-btn', disabled: busy, onClick: () => handleToCard(m) }, '一键转为背诵卡')
+                        : null,
+                      h(
+                        'button',
+                        { className: 'zw-btn zw-btn-primary', disabled: busy || variantLoadingId === m.mistakeId, onClick: () => handleDirectVariant(m) },
+                        variantLoadingId === m.mistakeId ? 'AI 正在出变式题…' : 'AI 直接出 2 道变式题',
+                      ),
+                    ),
+                    variantMap[m.mistakeId]
+                      ? h(
+                          'div',
+                          { className: 'zw-prompt-box', style: { maxHeight: 'none', marginTop: 10 } },
+                          h('div', { style: { fontWeight: 600, marginBottom: 8 } }, '同类变式练习（先独立作答，再逐题展开答案）'),
+                          (variantMap[m.mistakeId].items || []).map((vItem, vIdx) =>
+                            h(
+                              'div',
+                              {
+                                key: vIdx,
+                                style: {
+                                  padding: '10px 12px',
+                                  borderRadius: 8,
+                                  border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.22))',
+                                  marginBottom: 8,
+                                },
+                              },
+                              h('div', { style: { fontWeight: 600, marginBottom: 6 } }, vItem.title || `变式题 ${vIdx + 1}`),
+                              h('div', { style: { whiteSpace: 'pre-wrap', marginBottom: 8 } }, vItem.question),
+                              vItem.answer || vItem.explanation
+                                ? h(
+                                    'details',
+                                    null,
+                                    h('summary', { style: { cursor: 'pointer', fontWeight: 600, color: '#4f46e5' } }, '查看本题参考答案与解析'),
+                                    h(
+                                      'div',
+                                      { style: { marginTop: 6, whiteSpace: 'pre-wrap' } },
+                                      vItem.answer ? h('div', { style: { fontWeight: 600, marginBottom: 4 } }, `参考答案：${vItem.answer}`) : null,
+                                      vItem.explanation ? h('div', null, `采分点解析：${vItem.explanation}`) : null,
+                                    ),
+                                  )
+                                : null,
+                            ),
+                          ),
+                        )
+                      : null,
+                  ),
+                ),
+      )
+    }
+
+    function ScheduleEditor({ profile, onSaved, onNotify }) {
+      const [dayKey, setDayKey] = useState('1')
+      const [busy, setBusy] = useState(false)
+      const [newTime, setNewTime] = useState('19:30-20:40')
+      const [newTitle, setNewTitle] = useState('')
+      const [newCourse, setNewCourse] = useState(profile.courses?.[0]?.code || 'GENERAL')
+      const [newMins, setNewMins] = useState('70')
+
+      const dayBlocks = profile.weeklySchedule?.[dayKey] || []
+
+      async function saveDayBlocks(nextBlocks) {
+        setBusy(true)
+        try {
+          const nextSchedule = { ...(profile.weeklySchedule || {}), [dayKey]: nextBlocks }
+          await apiFetch('/profile/schedule', { method: 'PUT', body: JSON.stringify({ weeklySchedule: nextSchedule }) })
+          onNotify(`已更新${WEEKDAY_LABELS[dayKey]}课表`)
+          await onSaved()
+        } catch (err) {
+          onNotify(`更新课表失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleAddBlock(e) {
+        e.preventDefault()
+        const mins = Number(newMins)
+        if (!newTitle.trim() || !Number.isInteger(mins) || mins < 1) {
+          onNotify('请填写任务名称和有效分钟数')
+          return
+        }
+        const nextBlocks = [
+          ...dayBlocks,
+          { id: `w${dayKey}-${Date.now()}`, time: newTime.trim(), title: newTitle.trim(), courseCode: newCourse, kind: 'main', minutes: mins },
+        ]
+        setNewTitle('')
+        await saveDayBlocks(nextBlocks)
+      }
+
+      return h(
+        'div',
+        { className: 'zw-card' },
+        h(
+          'div',
+          { className: 'zw-card-title' },
+          h('span', null, '每周课表配置'),
+          h(
+            'div',
+            { className: 'zw-row' },
+            Object.entries(WEEKDAY_LABELS).map(([k, label]) =>
+              h('button', { key: k, className: `zw-btn ${dayKey === k ? 'zw-btn-primary' : ''}`, onClick: () => setDayKey(k) }, label),
+            ),
+          ),
+        ),
+        dayBlocks.length === 0
+          ? h('p', { className: 'zw-sub' }, `${WEEKDAY_LABELS[dayKey]}暂未排课`)
+          : dayBlocks.map((b) =>
+              h(
+                'div',
+                { key: b.id, className: 'zw-block', style: { cursor: 'default' } },
+                h('div', null, h('strong', null, b.title), h('div', { className: 'zw-sub' }, `${b.time || '不限时'} · ${b.courseCode} · ${b.minutes} 分钟`)),
+                h('button', { className: 'zw-btn', disabled: busy, onClick: () => saveDayBlocks(dayBlocks.filter((x) => x.id !== b.id)) }, '移除'),
+              ),
+            ),
+        h(
+          'form',
+          { className: 'zw-row', style: { marginTop: 10 }, onSubmit: handleAddBlock },
+          h('input', { className: 'zw-input', placeholder: '时段', value: newTime, onChange: (e) => setNewTime(e.target.value), style: { width: 110 } }),
+          h('input', { className: 'zw-input', placeholder: '任务内容', value: newTitle, onChange: (e) => setNewTitle(e.target.value), style: { flex: 1, minWidth: 140 } }),
+          h(
+            'select',
+            { className: 'zw-input', value: newCourse, onChange: (e) => setNewCourse(e.target.value) },
+            (profile.courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+            h('option', { value: 'ENGLISH' }, 'ENGLISH'),
+            h('option', { value: 'REVIEW' }, 'REVIEW'),
+          ),
+          h('input', { className: 'zw-input', type: 'number', min: 1, max: 600, value: newMins, onChange: (e) => setNewMins(e.target.value), style: { width: 72 } }),
+          h('button', { className: 'zw-btn zw-btn-primary', type: 'submit', disabled: busy }, '添加课表项'),
+        ),
+      )
+    }
+
+    function WorkbenchPage() {
+      const [data, setData] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState(null)
+      const [tab, setTab] = useState('today')
+      const [refreshTick, setRefreshTick] = useState(0)
+      const [toast, setToast] = useState('')
+      const toastTimerRef = useRef(null)
+
+      // 提升专注计时器状态到顶层，切 Tab 不丢失（解决 P1-11）
+      const [timer, setTimer] = useState({
+        mode: 'pomodoro',
+        courseCode: 'GENERAL',
+        note: '',
+        running: false,
+        startedAt: null,
+        accumulatedSec: 0,
+        autoSubmitted: false,
+      })
+      const [nowMs, setNowMs] = useState(Date.now())
+      const [savingFocus, setSavingFocus] = useState(false)
+
+      const [newDlTitle, setNewDlTitle] = useState('')
+      const [newDlDate, setNewDlDate] = useState('')
+      const [newDlCat, setNewDlCat] = useState('other')
+      const [editingDl, setEditingDl] = useState(null)
+
+      const flash = useCallback((msg) => {
+        setToast(msg)
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        toastTimerRef.current = setTimeout(() => setToast(''), 2600)
+      }, [])
+
+      const load = useCallback(async () => {
+        setLoading(true)
+        setError(null)
+        try {
+          const d = await apiFetch('/overview')
+          setData(d)
+          if (d?.profile?.courses?.[0]?.code) {
+            setTimer((t) => (t.courseCode === 'GENERAL' ? { ...t, courseCode: d.profile.courses[0].code } : t))
+          }
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setLoading(false)
+        }
+      }, [])
+
+      const handleManualRefresh = useCallback(async () => {
+        await load()
+        setRefreshTick((n) => n + 1)
+      }, [load])
+
+      useEffect(() => {
+        load()
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') {
+            load()
+            setRefreshTick((n) => n + 1)
+          }
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        return () => {
+          document.removeEventListener('visibilitychange', onVisible)
+          if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        }
+      }, [load])
+
+      useEffect(() => {
+        if (!timer.running) return undefined
+        const id = setInterval(() => setNowMs(Date.now()), 500)
+        return () => clearInterval(id)
+      }, [timer.running])
+
+      const rawElapsedSec = timer.running && timer.startedAt
+        ? timer.accumulatedSec + Math.max(0, Math.floor((nowMs - timer.startedAt) / 1000))
+        : timer.accumulatedSec
+      const elapsedSec = timer.mode === 'pomodoro' ? Math.min(POMODORO_SEC, rawElapsedSec) : rawElapsedSec
+
+      const handleSaveFocus = useCallback(async (isAuto) => {
+        if (savingFocus) return
+        const mins = timer.mode === 'pomodoro' && isAuto ? 25 : Math.max(1, Math.round(elapsedSec / 60))
+        setSavingFocus(true)
+        try {
+          await apiFetch('/today/focus', {
+            method: 'POST',
+            body: JSON.stringify({ courseCode: timer.courseCode, mode: timer.mode, minutes: mins, note: timer.note }),
+          })
+          setTimer((t) => ({ ...t, running: false, startedAt: null, accumulatedSec: 0, note: '', autoSubmitted: isAuto }))
+          flash(isAuto ? '番茄钟 25 分钟完成，已自动记录打卡！' : `已记录 ${mins} 分钟专注学习`)
+          await load()
+        } catch (err) {
+          setTimer((t) => ({ ...t, running: false, startedAt: null, accumulatedSec: elapsedSec }))
+          flash(`专注记录失败（时长已保留，可重试）：${err.message}`)
+        } finally {
+          setSavingFocus(false)
+        }
+      }, [savingFocus, timer.mode, timer.courseCode, timer.note, elapsedSec, flash, load])
+
+      // 番茄钟自然结束时自动停止并仅上报一次（解决 P1-11）
+      useEffect(() => {
+        if (timer.running && timer.mode === 'pomodoro' && rawElapsedSec >= POMODORO_SEC && !timer.autoSubmitted) {
+          setTimer((t) => ({ ...t, running: false, startedAt: null, accumulatedSec: POMODORO_SEC, autoSubmitted: true }))
+          void handleSaveFocus(true)
+        }
+      }, [timer.running, timer.mode, timer.autoSubmitted, rawElapsedSec, handleSaveFocus])
+
+      async function handleInitTemplate() {
+        try {
+          await apiFetch('/profile/init', { method: 'POST', body: JSON.stringify({ templateId: 'zhejiang-chinese-202704' }) })
+          flash('已初始化浙江汉语言 2027.4 自考配置')
+          await handleManualRefresh()
+        } catch (err) {
+          flash(`初始化失败：${err.message}`)
+        }
+      }
+
+      async function handleToggleOvertime() {
+        try {
+          const next = !data.today.overtimeMode
+          await apiFetch('/today/overtime', { method: 'POST', body: JSON.stringify({ date: data.today.date, enabled: next }) })
+          flash(next ? '已切换为加班 30 分钟保底模式' : '已恢复常规课表')
+          await load()
+        } catch (err) {
+          flash(`切换失败：${err.message}`)
+        }
+      }
+
+      async function handleToggleBlock(block) {
+        try {
+          await apiFetch('/today/checkin', { method: 'POST', body: JSON.stringify({ date: data.today.date, blockId: block.id, done: !block.done }) })
+          await load()
+        } catch (err) {
+          flash(`打卡失败：${err.message}`)
+        }
+      }
+
+      async function handleAddDeadline(e) {
+        e.preventDefault()
+        if (!newDlTitle.trim() || !newDlDate.trim()) return
+        try {
+          const nextList = [
+            ...(data.profile.deadlines || []),
+            { id: `dl-${Date.now()}`, title: newDlTitle.trim(), date: newDlDate.trim(), category: newDlCat, source: '工作台手动添加', action: '' },
+          ]
+          await apiFetch('/profile/deadlines', { method: 'PUT', body: JSON.stringify({ deadlines: nextList }) })
+          setNewDlTitle('')
+          setNewDlDate('')
+          flash('已新增时间窗提醒')
+          await load()
+        } catch (err) {
+          flash(`新增时间窗失败：${err.message}`)
+        }
+      }
+
+      async function handleSaveEditedDeadline(e) {
+        e.preventDefault()
+        if (!editingDl || !editingDl.title.trim() || !editingDl.date.trim()) return
+        try {
+          const nextList = (data.profile.deadlines || []).map((d) => (d.id === editingDl.id ? editingDl : d))
+          await apiFetch('/profile/deadlines', { method: 'PUT', body: JSON.stringify({ deadlines: nextList }) })
+          setEditingDl(null)
+          flash('已保存时间窗修改')
+          await load()
+        } catch (err) {
+          flash(`保存失败：${err.message}`)
+        }
+      }
+
+      async function handleDeleteDeadline(id) {
+        try {
+          const nextList = (data.profile.deadlines || []).filter((d) => d.id !== id)
+          await apiFetch('/profile/deadlines', { method: 'PUT', body: JSON.stringify({ deadlines: nextList }) })
+          flash('已删除时间窗')
+          await load()
+        } catch (err) {
+          flash(`删除失败：${err.message}`)
+        }
+      }
+
+      const wrap = (...children) => h('div', { className: 'zw-page' }, h('div', { className: 'zw-root' }, ...children))
+
+      if (loading && !data) return wrap('正在加载自考工作台…')
+
+      if (error) {
+        return wrap(
+          h('div', { className: 'zw-error' }, h('strong', null, '加载失败：'), error),
+          h('button', { className: 'zw-btn', style: { marginTop: 12 }, onClick: handleManualRefresh }, '重试'),
+        )
+      }
+
+      if (!data?.initialized) {
+        return wrap(
+          h(
+            'div',
+            { className: 'zw-card' },
+            h('h2', { className: 'zw-title', style: { marginBottom: 8 } }, '欢迎使用 DSH 自考工作台'),
+            h('p', { className: 'zw-sub', style: { marginBottom: 16 } }, `当前学习区：${data?.root || '未指定'}（尚未初始化 study-profile.json）`),
+            h('button', { className: 'zw-btn zw-btn-primary', onClick: handleInitTemplate }, '一键初始化「浙江汉语言 2027.4 首考」模板'),
+          ),
+        )
+      }
+
+      const { profile, today } = data
+
+      return wrap(
+        h(
+          'div',
+          { className: 'zw-header' },
+          h(
+            'div',
+            null,
+            h('h1', { className: 'zw-title' }, profile.title),
+            h('div', { className: 'zw-sub' }, `${today.date} · ${today.weekdayCN} · 第 W${today.weekNo} 周 · 距 ${profile.examTarget.label} 还有 ${today.daysToExam} 天`),
+          ),
+          h('button', { className: 'zw-btn', onClick: handleManualRefresh }, T('refresh')),
+        ),
+        h(WarningsBox, { warnings: data.warnings }),
+        toast ? h('div', { className: 'zw-toast', role: 'status', 'aria-live': 'polite' }, toast) : null,
+        h(
+          'div',
+          { className: 'zw-tabs' },
+          [
+            ['today', T('tabToday')],
+            ['cards', `${T('tabCards')} (${data.reviewSummary?.dueToday ?? 0})`],
+            ['mistakes', `${T('tabMistakes')} (${data.mistakesSummary?.pending ?? 0})`],
+            ['plan', T('tabPlan')],
+          ].map(([key, label]) =>
+            h('button', { key, className: `zw-tab ${tab === key ? 'active' : ''}`, onClick: () => setTab(key) }, label),
+          ),
+        ),
+        tab === 'today'
+          ? h(
+              'div',
+              null,
+              h(
+                'div',
+                { className: 'zw-grid' },
+                h('div', { className: 'zw-card' }, h('div', { className: 'zw-kpi-val' }, `${today.daysToExam} 天`), h('div', { className: 'zw-kpi-label' }, `距离 ${profile.examTarget.label}`)),
+                h('div', { className: 'zw-card' }, h('div', { className: 'zw-kpi-val' }, `${today.doneCount} / ${today.totalCount}`), h('div', { className: 'zw-kpi-label' }, `今日打卡 (${today.completionRate}%) · 本周 ${today.weekCompletionRate}%`)),
+                h('div', { className: 'zw-card' }, h('div', { className: 'zw-kpi-val' }, `${today.focusMinutes} 分钟`), h('div', { className: 'zw-kpi-label' }, `今日专注 · 本周 ${today.weekFocusMinutes} 分钟`)),
+                h('div', { className: 'zw-card' }, h('div', { className: 'zw-kpi-val' }, `${today.streakDays} 天`), h('div', { className: 'zw-kpi-label' }, `连续打卡 · 本周活跃 ${today.weekActiveDays} 天`)),
+              ),
+              h(
+                'div',
+                { className: 'zw-card' },
+                h(
+                  'div',
+                  { className: 'zw-card-title' },
+                  h('span', null, today.overtimeMode ? '今日任务（加班 30 分钟保底模式）' : '今日学习任务'),
+                  h('button', { className: `zw-btn ${today.overtimeMode ? 'zw-btn-warn' : ''}`, onClick: handleToggleOvertime }, today.overtimeMode ? '关闭加班保底' : '切换加班 30 分钟保底'),
+                ),
+                today.blocks.length === 0
+                  ? h('p', { className: 'zw-sub' }, '今天没有排课，好好休息。')
+                  : today.blocks.map((b) =>
+                      h(
+                        'div',
+                        { key: b.id, className: `zw-block ${b.done ? 'done' : ''}`, onClick: () => handleToggleBlock(b) },
+                        h(
+                          'div',
+                          { className: 'zw-row' },
+                          h('input', { type: 'checkbox', checked: b.done, readOnly: true }),
+                          h('strong', null, b.title),
+                          h('span', { className: 'zw-pill' }, b.courseCode),
+                        ),
+                        h('span', { className: 'zw-sub' }, `${b.time || ''} · ${b.minutes} 分钟`),
+                      ),
+                    ),
+              ),
+              h(FocusTimerCard, { courses: profile.courses, timer, setTimer, elapsedSec, onSave: handleSaveFocus, saving: savingFocus }),
+              h(AssistantPromptsCard, { courses: profile.courses, onNotify: flash }),
+            )
+          : null,
+        tab === 'cards'
+          ? h(CardsReviewTab, { courses: profile.courses, reviewEngine: profile.reviewEngine || 'sm2', refreshTick, onNotify: flash, onOverviewChanged: load })
+          : null,
+        tab === 'mistakes'
+          ? h(MistakesTab, { courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: load })
+          : null,
+        tab === 'plan'
+          ? h(
+              'div',
+              null,
+              h(
+                'div',
+                { className: 'zw-card' },
+                h('div', { className: 'zw-card-title' }, '在考科目（配置驱动）'),
+                h(
+                  'div',
+                  { className: 'zw-grid' },
+                  (data.coursesSummary || profile.courses).map((c) =>
+                    h(
+                      'div',
+                      { key: c.code, className: 'zw-card', style: { marginBottom: 0 } },
+                      h('div', { style: { fontWeight: 600 } }, `${c.code} ${c.name}`),
+                      h('div', { className: 'zw-sub' }, `${c.credits} 学分 · ${c.examTerm} · 卡片 ${c.cardsTotal ?? 0} 张（到期 ${c.dueToday ?? 0}）· 待复盘错题 ${c.mistakesPending ?? 0}`),
+                    ),
+                  ),
+                ),
+              ),
+              h(ScheduleEditor, { profile, onSaved: load, onNotify: flash }),
+              h(
+                'div',
+                { className: 'zw-card' },
+                h('div', { className: 'zw-card-title' }, '考期与报名时间窗'),
+                (today.deadlines || []).map((dl) =>
+                  editingDl && editingDl.id === dl.id
+                    ? h(
+                        'form',
+                        { key: dl.id, className: 'zw-block', style: { cursor: 'default' }, onSubmit: handleSaveEditedDeadline },
+                        h('input', { className: 'zw-input', value: editingDl.title, onChange: (e) => setEditingDl({ ...editingDl, title: e.target.value }), style: { flex: 1 } }),
+                        h('input', { className: 'zw-input', type: 'date', value: editingDl.date, onChange: (e) => setEditingDl({ ...editingDl, date: e.target.value }) }),
+                        h(
+                          'select',
+                          { className: 'zw-input', value: editingDl.category, onChange: (e) => setEditingDl({ ...editingDl, category: e.target.value }) },
+                          h('option', { value: 'exam' }, '考试'),
+                          h('option', { value: 'register' }, '报名'),
+                          h('option', { value: 'english' }, '英语'),
+                          h('option', { value: 'credit' }, '助学/学分'),
+                          h('option', { value: 'other' }, '其他'),
+                        ),
+                        h('button', { className: 'zw-btn zw-btn-primary', type: 'submit' }, '保存'),
+                        h('button', { className: 'zw-btn', type: 'button', onClick: () => setEditingDl(null) }, '取消'),
+                      )
+                    : h(
+                        'div',
+                        { key: dl.id, className: 'zw-block', style: { cursor: 'default' } },
+                        h('div', null, h('strong', null, dl.title), h('div', { className: 'zw-sub' }, `${dl.date} · 剩余 ${dl.daysLeft} 天`)),
+                        h(
+                          'div',
+                          { className: 'zw-row' },
+                          h('button', { className: 'zw-btn', onClick: () => setEditingDl({ id: dl.id, title: dl.title, date: dl.date, category: dl.category, source: dl.source || '', action: dl.action || '' }) }, '编辑'),
+                          h('button', { className: 'zw-btn', onClick: () => handleDeleteDeadline(dl.id) }, '删除'),
+                        ),
+                      ),
+                ),
+                h(
+                  'form',
+                  { className: 'zw-row', style: { marginTop: 12 }, onSubmit: handleAddDeadline },
+                  h('input', { className: 'zw-input', placeholder: '事件标题', value: newDlTitle, onChange: (e) => setNewDlTitle(e.target.value), style: { flex: 1 } }),
+                  h('input', { className: 'zw-input', type: 'date', value: newDlDate, onChange: (e) => setNewDlDate(e.target.value) }),
+                  h(
+                    'select',
+                    { className: 'zw-input', value: newDlCat, onChange: (e) => setNewDlCat(e.target.value) },
+                    h('option', { value: 'exam' }, '考试'),
+                    h('option', { value: 'register' }, '报名'),
+                    h('option', { value: 'english' }, '英语'),
+                    h('option', { value: 'credit' }, '助学/学分'),
+                    h('option', { value: 'other' }, '其他'),
+                  ),
+                  h('button', { className: 'zw-btn zw-btn-primary', type: 'submit' }, '新增时间窗'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'zw-card' },
+                h('div', { className: 'zw-card-title' }, '学习铁律与工作区信息'),
+                h('div', { className: 'zw-row' }, (profile.rules || []).map((r, i) => h('span', { key: i, className: 'zw-pill' }, r))),
+                h('div', { className: 'zw-sub', style: { marginTop: 10 } }, `工作区根目录：${data.root}`),
+              ),
+            )
+          : null,
+      )
+    }
+
+    function WrappedWorkbenchPage() {
+      return h(WorkbenchErrorBoundary, null, h(WorkbenchPage))
+    }
+
+    function apply(ctx) {
+      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'zikao-workbench: dictionaries')
+      ctx.effect(() => {
+        injectCss()
+        return () => {
+          const tag = document.querySelector('style[data-plugin-css="zikao-workbench/panel.css"]')
+          if (tag) tag.remove()
+        }
+      }, 'zikao-workbench: css')
+
+      try {
+        say = ctx.locale.bind(NS)
+      } catch {
+        say = (k) => zh[k] || k
+      }
+
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, WrappedWorkbenchPage))
+      ctx.slots.inject('sidebar.panellist', () =>
+        ctx.slots.register(
+          { name: 'sidebar.panellist', id: PANEL_ID, order: 62, label: () => T('panel'), locale: NS },
+          () => h(MarkIcon, { size: 22 }),
+        ),
+      )
+    }
+
+    return { inject: ['slots', 'locale'], apply }
+  },
+})

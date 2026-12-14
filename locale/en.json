@@ -1,0 +1,13 @@
+{
+  "panel": "Zikao Workbench",
+  "title": "Zikao Workbench",
+  "tabToday": "Today",
+  "tabCards": "SM-2 Cards",
+  "tabMistakes": "Mistakes",
+  "tabPlan": "Plan & Config",
+  "refresh": "Refresh",
+  "overtimeMode": "Overtime Fallback (30m)",
+  "focusTimer": "Focus Timer",
+  "initTemplate": "Initialize Default Template",
+  "copied": "Copied to clipboard"
+}

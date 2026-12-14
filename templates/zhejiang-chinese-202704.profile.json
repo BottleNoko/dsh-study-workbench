@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "profileId": "zj-050101-202704",
+  "title": "浙江自考 · 汉语言文学（专升本）",
+  "examTarget": {
+    "label": "2027 年 4 月首考",
+    "examDate": "2027-04-10",
+    "planStartDate": "2026-10-20",
+    "weekStartDay": 1
+  },
+  "rules": [
+    "22:30 前睡",
+    "周日下午雷打不动休息",
+    "真加班日只保 30 分钟，不开新章"
+  ],
+  "overtimeFallback": {
+    "minutes": 30,
+    "blocks": [
+      {
+        "id": "ot-vocab",
+        "time": "保底 10 分钟",
+        "title": "英语核心词速刷",
+        "courseCode": "ENGLISH",
+        "kind": "english",
+        "minutes": 10
+      },
+      {
+        "id": "ot-core",
+        "time": "保底 20 分钟",
+        "title": "背 1 个高频大题 / 刷到期卡片",
+        "courseCode": "REVIEW",
+        "kind": "review",
+        "minutes": 20
+      }
+    ]
+  },
+  "courses": [
+    {
+      "code": "00037",
+      "name": "美学",
+      "credits": 6,
+      "examTerm": "2027.4",
+      "status": "active",
+      "notesDir": "02-课程笔记/00037-美学",
+      "cardsFile": "02-课程笔记/00037-美学/背诵卡.md",
+      "color": "#6366f1"
+    },
+    {
+      "code": "00538",
+      "name": "中国古代文学史（一）",
+      "credits": 7,
+      "examTerm": "2027.4",
+      "status": "active",
+      "notesDir": "02-课程笔记/00538-中国古代文学史一",
+      "cardsFile": "02-课程笔记/00538-中国古代文学史一/背诵卡.md",
+      "color": "#0ea5e9"
+    },
+    {
+      "code": "00541",
+      "name": "语言学概论",
+      "credits": 6,
+      "examTerm": "2027.4",
+      "status": "active",
+      "notesDir": "02-课程笔记/00541-语言学概论",
+      "cardsFile": "02-课程笔记/00541-语言学概论/背诵卡.md",
+      "color": "#10b981"
+    }
+  ],
+  "weeklySchedule": {
+    "1": [
+      { "id": "w1-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w1-main", "time": "19:30-20:40", "title": "古代文学史（一）学习 + 3 题验收", "courseCode": "00538", "kind": "main", "minutes": 70 }
+    ],
+    "2": [
+      { "id": "w2-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w2-main", "time": "19:30-20:40", "title": "美学学习 + 3 题验收", "courseCode": "00037", "kind": "main", "minutes": 70 }
+    ],
+    "3": [
+      { "id": "w3-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w3-main", "time": "19:30-20:40", "title": "古代文学史（一）学习 + 3 题验收", "courseCode": "00538", "kind": "main", "minutes": 70 }
+    ],
+    "4": [
+      { "id": "w4-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w4-main", "time": "19:30-20:40", "title": "语言学概论学习 + 3 题验收", "courseCode": "00541", "kind": "main", "minutes": 70 }
+    ],
+    "5": [
+      { "id": "w5-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w5-main", "time": "19:30-20:40", "title": "古代文学史（一）学习 + 3 题验收", "courseCode": "00538", "kind": "main", "minutes": 70 }
+    ],
+    "6": [
+      { "id": "w6-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w6-main", "time": "19:30-20:40", "title": "薄弱科目查漏补缺 + 到期卡片清零", "courseCode": "00541", "kind": "main", "minutes": 70 }
+    ],
+    "7": [
+      { "id": "w7-en", "time": "06:35-07:05", "title": "单词 + 听力", "courseCode": "ENGLISH", "kind": "english", "minutes": 30 },
+      { "id": "w7-practice", "time": "09:00-12:00", "title": "三门各 1 小时：真题 / 默写 / 错题重做", "courseCode": "ALL", "kind": "main", "minutes": 180 },
+      { "id": "w7-retro", "time": "14:00-15:00", "title": "周复盘（15:00 后完全休息）", "courseCode": "REVIEW", "kind": "review", "minutes": 60 }
+    ]
+  },
+  "deadlines": [
+    {
+      "id": "dl-202704-register",
+      "title": "2027 年 4 月自考网上报名（预计 1 月中旬）",
+      "category": "register",
+      "date": "2027-01-12",
+      "source": "zjzs.net",
+      "action": "https://zk.zjzs.net/"
+    },
+    {
+      "id": "dl-202704-exam",
+      "title": "2027 年 4 月自考正式考试（美学 / 文学史一 / 语言学）",
+      "category": "exam",
+      "date": "2027-04-10",
+      "source": "01-考试信息/考试日程.md",
+      "action": ""
+    },
+    {
+      "id": "dl-pets3-target",
+      "title": "PETS-3 备考目标节点（顶替 13000 英语）",
+      "category": "english",
+      "date": "2027-09-20",
+      "source": "pets.neea.edu.cn",
+      "action": "https://pets.neea.edu.cn/"
+    }
+  ],
+  "paths": {
+    "mistakesFile": "03-真题与错题/错题本.md",
+    "weeklyLogFile": "05-进度追踪/周记录.md"
+  }
+}

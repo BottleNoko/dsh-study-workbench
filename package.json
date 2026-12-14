@@ -1,0 +1,52 @@
+{
+  "name": "@local/zikao-workbench",
+  "version": "1.0.0",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "zikao",
+    "spaced-repetition",
+    "sm2",
+    "fsrs",
+    "study-workbench"
+  ],
+  "description": "DSH 自考工作台：配置化考期看板、今日驾驶舱与专注打卡、内置 SM-2 卡片复习器、错题交互流转与 AI 助教闭环。",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "bin": {
+    "zikao-workbench": "./bin/zikao-cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check src/index.js && node --check src/client.js && node --check src/api/routes.js && node --check bin/zikao-cli.mjs",
+    "sandbox": "bash scripts/sandbox-dsh.sh"
+  },
+  "files": [
+    "src/",
+    "bin/",
+    "templates/",
+    "locale/",
+    "cordis.patch.yml",
+    "icon.svg"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "slots",
+        "locale"
+      ]
+    }
+  }
+}

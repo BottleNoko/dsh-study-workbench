@@ -1,0 +1,91 @@
+# DSH 自考工作台（`@local/zikao-workbench`）— 开发任务清单（`TASKS.md`）
+
+本清单拆解自 `SPEC.md`，供执行工程师按 Milestone 顺序推进。每完成一项，立即将 `[ ]` 更新为 `[x]` 并运行对应测试验证。全部完成后保持工作区改动未提交状态，交由独立审计员审查并产出 `REVIEW.md`。
+
+---
+
+## Milestone 1：工程脚手架、安全底层与配置化数据层
+
+- [x] **M1.1 初始化插件包清单与 DSH 挂载配置**
+  - 创建 `package.json`（`@local/zikao-workbench`，`type: module`，`exports` 与 `dsh` 字段符合 `SPEC.md` §3.1）、`cordis.patch.yml`、`icon.svg`、`locale/zh.json`、`locale/en.json`。
+  - 创建自用预设模板 `templates/zhejiang-chinese-202704.profile.json`（覆盖 00037 美学 / 00538 古代文学史一 / 00541 语言学概论、每周课表、加班保底 30 分钟、铁律与时间窗）。
+- [x] **M1.2 实现安全路径解析与原子文件写锁（`src/core/workspace.js`、`src/core/atomic-fs.js`）**
+  - 实现工作区定位优先级（`config.root` → `ZIKAO_WORKBENCH_ROOT` → 自动扫描）与 `WORKSPACE_NOT_FOUND` 结构化错误。
+  - 实现 `resolveSafePath(root, relPath)`：拦截 `..` 穿越、绝对路径注入与越界符号链接。
+  - 实现 `writeFileAtomic`（临时文件 + `rename`）、`appendFileSafe` 与按路径串行化的进程内异步写锁队列。
+- [x] **M1.3 实现配置与状态存储（`src/core/profile-store.js`、`src/core/state-store.js`、`src/core/schedule.js`）**
+  - 实现 `study-profile.json` 的读取、Schema 校验、模板初始化（防误覆盖 `force` 保护）与时间窗更新。
+  - 实现 `.workbench/state.json` 的读取与更新（加班保底模式开关、任务块打卡、专注计时会话记录）。
+  - 实现 `schedule.js`：纯日期周次计算（`W1` 起算）、今日任务块生成（支持常规/加班保底双模式）、考试与时间窗倒计时计算、本周完成率统计。
+- [x] **M1.4 编写 M1 自动化测试并通过**
+  - 创建隔离测试夹具 `tests/helpers/fixture.js`（仅使用 `os.tmpdir()`）。
+  - 编写并跑通 `tests/workspace-security.test.mjs` 与 `tests/schedule.test.mjs`。
+
+---
+
+## Milestone 2：内置 SM-2 卡片复习器与背诵卡 Markdown 兼容层
+
+- [x] **M2.1 实现标准 SM-2 间隔重复算法（`src/core/sm2.js`）**
+  - 实现纯函数 `reviewCard(prevState, quality, todayStr)`，严格遵守 `SPEC.md` §4.3 规则（`quality` 校验 `0..5`、`EF >= 1.3`、`quality < 3` 重置 `repetitions=0, intervalDays=1`、纯本地日期 `YYYY-MM-DD` 推进）。
+  - 实现到期队列排序（逾期天数长优先 → 新卡 → 今日到期）。
+- [x] **M2.2 实现 `背诵卡.md` 双向解析与 SM-2 状态合并（`src/core/cards-store.js`）**
+  - 解析各科 `背诵卡.md` 的 `## 标签` + `Q:` + 多行 `A:` 格式，生成稳定确定性 `cardId`（按科目 + 归一化问题哈希）。
+  - 合并 `.workbench/sm2-state.json`，支持查询到期队列、提交评分、新增卡片（去重校验后安全追加至对应 `背诵卡.md`，不存在时自动创建文件）。
+- [x] **M2.3 编写 M2 自动化测试并通过**
+  - 编写并跑通 `tests/sm2.test.mjs` 与 `tests/cards-store.test.mjs`（覆盖多行答案、重复问题去重、修改答案不丢 SM-2 进度、跨月/闰年日期推进）。
+
+---
+
+## Milestone 3：错题本兼容层与 AI 助教快捷指令生成器
+
+- [x] **M3.1 实现 `错题本.md` 无损解析、安全追加与状态叠加（`src/core/mistakes-store.js`）**
+  - 精准解析 8 列 Markdown 表格（跳过表头/分隔行/非表格段落，兼容真实学习区 `错题本.md` 中的空行与 `## 待做成背诵卡的题` 等混合内容）。
+  - 实现 `createMistake`：对 `|` 与换行安全转义后追加表格行，绝不破坏文件既有非表格内容。
+  - 实现 `.workbench/mistakes-meta.json` 状态流转（`pending` / `reviewing` / `mastered`）及 `convertMistakeToCard`（一键转入 `背诵卡.md` 并记录 `convertedCardId`）。
+- [x] **M3.2 实现标准化助教指令生成器（`src/core/prompt-builder.js`）**
+  - 根据当日周次、科目、到期错题与卡片统计，生成 `teach_today`（五段式讲考点）、`quiz_today`（按自考题型出 3 题并按采分点批改）、`review_mistakes`（错题回炉）、`weekly_retro`（周日复盘）四类可直接复制给 DSH 助教的指令。
+- [x] **M3.3 编写 M3 自动化测试并通过**
+  - 编写并跑通 `tests/mistakes-store.test.mjs`（重点验证混合 Markdown 文件追加写入后原非表格区块 100% 完整保留）。
+
+---
+
+## Milestone 4：DSH Host 插件入口、HTTP API 与 AI CLI 工具闭环
+
+- [x] **M4.1 实现全套 Host HTTP 路由（`src/api/routes.js`）**
+  - 实现 `SPEC.md` §5 定义的全部 14 个接口（`/api/zikao-workbench/*`），统一 `{ ok, data | error }` 响应格式与严格入参校验。
+- [x] **M4.2 实现 DSH Host 插件入口（`src/index.js`）**
+  - 导出 `inject = ['connection']` 与 `apply(ctx, config)`，通过 `ctx.connection.fetch.register` 注册路由并绑定 `ctx.effect` 卸载清理。
+  - 探测可选宿主工具注册能力，不可用时安全降级不影响加载。
+- [x] **M4.3 实现 AI 助教 CLI 工具（`bin/zikao-cli.mjs`）**
+  - 实现 `overview`、`add-mistake`、`add-card`、`checkin` 子命令，支持 `--root` 与 `ZIKAO_WORKBENCH_ROOT`，返回标准 JSON 供 DSH Agent 调用。
+- [x] **M4.4 编写 M4 集成测试并通过**
+  - 编写并跑通 `tests/routes.test.mjs`（模拟 DSH `ctx.connection.fetch.register` 测试全链路 API 与异常错误码）与 `tests/cli.test.mjs`。
+
+---
+
+## Milestone 5：DSH Client 工作台 UI 面板（`src/client.js`）
+
+- [x] **M5.1 实现 DSH Client 注册与 4 Tab 主框架**
+  - 按 `window.__ModuleLoader__.load` + `require('react')` 编写零外部构建依赖的 `src/client.js`。
+  - 注册 `main`（`key: 'zikao-workbench'`）与 `sidebar.panellist`（`id: 'zikao-workbench', order: 62`），不占用 `conversation.header.leading`。
+  - 样式全部基于 `--dsw-alias-*` 主题变量与 `zw-` 前缀，含错误边界与未初始化一键引导页。
+- [x] **M5.2 实现「今日驾驶舱」Tab**
+  - 展示周次、今日科目、考试倒计时、加班保底开关、今日任务块勾选、内置番茄钟/正计时器（结束自动上报 `/today/focus`）、AI 助教快捷指令一键复制按钮组。
+- [x] **M5.3 实现「卡片复习（SM-2）」Tab**
+  - 科目筛选、到期计数、翻面抽背交互（显示答案 + 4 档 SM-2 评分按钮）、新增卡片表单。
+- [x] **M5.4 实现「错题本」与「考期与配置」Tab**
+  - 错题本：按科目/状态/关键词筛选、状态切换、一键转背诵卡、新增错题表单。
+  - 考期与配置：科目统计卡、时间窗倒计时与增删维护表单、学习铁律与数据告警区。
+
+---
+
+## Milestone 6：全量验证、文档核对与独立审查准备
+
+- [x] **M6.1 全量测试与语法检查**
+  - 对所有 `.js` / `.mjs` 文件执行 `node --check` 零报错。
+  - 运行 `node --test tests/*.test.mjs` 全量通过（19/19 通过，含审计回归专项测试）。
+  - 使用真实学习区的**只读副本**（拷贝到临时目录）跑一遍端到端兼容性烟测，验证能正确读取真实 `背诵卡.md`（66 张）与 `错题本.md`（30 道）且零损坏。
+- [x] **M6.2 验收自查清单核对**
+  - [x] 未改动用户真实 `<your-study-workspace>` 下任何文件。
+  - [x] 与旧版 `@local/study-dashboard` 路由前缀、面板 ID、CSS 前缀、槽位均完全隔离。
+  - [x] 已完成 Codex CLI 独立审查产出 `REVIEW.md`，全部 5 个 P0 与 17 个 P1 均已修复并复测通过，工作区改动保持未提交状态等待用户确认 `git commit`。
