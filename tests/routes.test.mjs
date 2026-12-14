@@ -241,3 +241,134 @@ test('P1-03 & P1-04: kb/ai-action 支持 outline/summarize 双别名，且 quiz 
     await cleanup()
   }
 })
+
+test('v1.3.0 HTTP API: 模拟测验组卷、SM-2联动、auto/confirm 错题入库、历史查询与 A4 试卷导出', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v13-quiz-')
+  const { ctx, call, registered } = createMockDshContext()
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    await call('POST', `${API_BASE}/profile/init`, { templateId: 'zhejiang-chinese-202704' })
+    const c1 = await call('POST', `${API_BASE}/cards/create`, {
+      courseCode: '00037',
+      tag: '审美形态',
+      question: '优美的本质特征是什么？',
+      answer: '和谐静穆、形式感强。',
+    })
+    const cardId = c1.json.data.card.cardId
+
+    // 1. 本地背诵卡抽考组卷
+    const genRes = await call('POST', `${API_BASE}/quiz/generate`, {
+      source: 'local_cards',
+      courseCode: '00037',
+      count: 3,
+      date: '2026-12-14',
+    })
+    assert.equal(genRes.status, 200)
+    const paper = genRes.json.data.paper
+    assert.equal(paper.items.length, 1)
+    assert.equal(paper.items[0].sourceCardId, cardId)
+
+    // 2. 默认 confirm 模式下交卷（自评「不会」-> 同步 SM-2 quality=1，不自动入库）
+    const comp1 = await call('POST', `${API_BASE}/quiz/complete`, {
+      attemptId: 'att_first_1',
+      paper,
+      answers: { [paper.items[0].id]: '记不清了' },
+      subjectiveGrades: { [paper.items[0].id]: { selfRating: 'again', reason: '漏答核心特征' } },
+      durationSec: 120,
+      recordFocus: true,
+      syncCards: true,
+      date: '2026-12-14',
+    })
+    assert.equal(comp1.status, 201)
+    assert.equal(comp1.json.data.syncedCardsCount, 1)
+    assert.equal(comp1.json.data.autoImported, null)
+    assert.equal(comp1.json.data.wrongItems.length, 1)
+
+    // P0-01: 相同 attemptId 并发/重放交卷幂等返回，绝不产生重复历史或重复 SM-2 同步
+    const replay = await call('POST', `${API_BASE}/quiz/complete`, {
+      attemptId: 'att_first_1',
+      paper,
+      answers: { [paper.items[0].id]: '记不清了' },
+      subjectiveGrades: { [paper.items[0].id]: { selfRating: 'again', reason: '漏答核心特征' } },
+      durationSec: 120,
+      recordFocus: true,
+      syncCards: true,
+      date: '2026-12-14',
+    })
+    assert.equal(replay.status, 200)
+    assert.equal(replay.json.data.idempotent, true)
+    assert.equal(replay.json.data.session.sessionId, comp1.json.data.session.sessionId)
+
+    // P1-06: 缺少主观题批改禁止正式结算
+    const incomplete = await call('POST', `${API_BASE}/quiz/complete`, {
+      attemptId: 'att_incomplete',
+      paper,
+      answers: { [paper.items[0].id]: '答了一点' },
+      subjectiveGrades: {},
+      durationSec: 30,
+      date: '2026-12-14',
+    })
+    assert.equal(incomplete.status, 400)
+    assert.equal(incomplete.json.error.code, 'INCOMPLETE_GRADING')
+
+    // P0-02: 非 local_cards 卷或跨科 sourceCardId 均被拦截
+    const crossCoursePaper = {
+      ...paper,
+      paperId: 'paper_cross',
+      source: 'ai_course',
+    }
+    const badSync = await call('POST', `${API_BASE}/quiz/complete`, {
+      attemptId: 'att_cross',
+      paper: crossCoursePaper,
+      answers: { [paper.items[0].id]: '答' },
+      subjectiveGrades: { [paper.items[0].id]: { selfRating: 'good' } },
+      syncCards: true,
+      date: '2026-12-14',
+    })
+    assert.equal(badSync.status, 400)
+
+    // 3. 手动批量写入错题本（关联 sessionId 自动回写历史 importedMistakesCount）
+    const imp1 = await call('POST', `${API_BASE}/quiz/import-mistakes`, {
+      sessionId: comp1.json.data.session.sessionId,
+      items: comp1.json.data.wrongItems.map((w) => w.mistakePayload),
+    })
+    assert.equal(imp1.status, 201)
+    assert.equal(imp1.json.data.addedCount, 1)
+
+    // 4. 切换为 auto 模式使用新 attemptId 独立重考 -> 同一错题在锁内去重跳过（skippedCount=1）
+    await call('PUT', `${API_BASE}/preferences`, { quizWrongImportMode: 'auto' })
+    const comp2 = await call('POST', `${API_BASE}/quiz/complete`, {
+      attemptId: 'att_second_2',
+      paper,
+      answers: { [paper.items[0].id]: '还是忘了' },
+      subjectiveGrades: { [paper.items[0].id]: { selfRating: 'again' } },
+      durationSec: 60,
+      syncCards: false,
+      date: '2026-12-14',
+    })
+    assert.equal(comp2.status, 201)
+    assert.equal(comp2.json.data.autoImported.skippedCount, 1)
+
+    // 5. 历史记录查询（严格 2 条独立测验，且首条已回写 importedMistakesCount=1）
+    const histRes = await call('GET', `${API_BASE}/quiz/history`)
+    assert.equal(histRes.status, 200)
+    assert.equal(histRes.json.data.items.length, 2)
+    assert.equal(histRes.json.data.items[1].importedMistakesCount, 1)
+
+    // 6. A4 仿真试卷导出（返回 text/html）
+    const exportHandler = registered.get(`POST ${API_BASE}/quiz/export`)
+    const exportReq = new Request(`http://localhost${API_BASE}/quiz/export`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paper, mode: 'paper' }),
+    })
+    const exportRes = await exportHandler(exportReq)
+    assert.equal(exportRes.status, 200)
+    const html = await exportRes.text()
+    assert.match(html, /密 封 线 内 不 要 答 题/)
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})

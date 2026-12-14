@@ -146,3 +146,60 @@
   - 已在隔离端口 `3457` 实测通过（0 报错）：木桶短板 Top 5 + 一键定向刷卡（`考点：... ×`）、助教风格切换（直讲/引导/实战）+ 持久化、原生语音朗读控件与语速切换、考期配置双进度条与 v1.3 错题入库偏好开关；同时验证了 `ComposerDockCapsule` 组件本身（`/dock-summary` 200 OK + 点击直达工作台），并确认本机 DSH 版本尚未暴露 `conversation.composer.dock` 槽位（已保持防御性静默降级、不抢占任何 single 槽位）。
 - [x] **M10.3 保持未提交状态交由 Codex CLI 独立审计并清零 P0/P1**
   - 已完成 Codex CLI 独立审计（产出 0 个 P0、9 个 P1、6 个 P2），全部 9 个 P1 与 6 个 P2 已修复并复测通过（34/34），工作区保持未提交状态等待沙盒实测后确认提交 `v1.2.0`。
+
+---
+
+# v1.3.0 开发任务清单（独立模拟测验模式 + 错题入库 + A4 仿真试卷打印）
+
+> 依据 `SPEC.md` §10 拆解；按「核心引擎与判分 → HTTP API 与 A4 打印渲染 → 独立模拟测验 Tab UI → 全量测试、Codex 审计与沙盒实测」推进。
+
+## Milestone 11：模拟测验核心引擎、混合判分与历史存储
+
+- [x] **M11.1 实现模拟测验引擎（`src/core/quiz-engine.js`）**
+  - 实现 `gradeObjectiveAnswer(type, userAnswer, standardAnswer)`（大小写/顺序/空格归一化确定性判分）。
+  - 实现本地组卷 `generateLocalQuiz(root, profile, options)`：支持 `local_cards`（优先木桶短板/到期卡并携带 `sourceCardId`）与 `local_mistakes`（抽取待复盘错题）。
+  - 实现 AI 组卷提示词构造与严格 JSON 校验解析 `buildAiQuizPrompts` / `parseAiQuizJson`（支持 `quick5` / `objective5` / `full8` 配比，覆盖 `ai_course` / `ai_weakest` / `ai_kb` / `ai_exam_mimic` 仿照真题卷出新题）。
+  - 实现主观题 AI 批改提示词与 JSON 校验解析 `buildSubjectiveGradePrompt` / `parseSubjectiveGradeJson`。
+  - 实现测验历史读写 `readQuizHistory(root)` / `appendQuizHistory(root, session)`（原子写入 `.workbench/quiz-history.json`，FIFO 保留最近 30 条）。
+- [x] **M11.2 实现 A4 标准自考试卷打印渲染器（`renderPrintableQuizHtml`）**
+  - 在 `src/core/quiz-engine.js` 实现高仿真 A4 纵向试卷 HTML 生成器：左侧装订线、标准卷头、动态大题得分汇总表、按题型分节与分值标注、选择题排版与主观题答题横线、`break-inside: avoid` 防截断，支持 `paper`（空白卷）与 `answer`（分页参考答案与解析）双模式，严格 HTML 转义防 XSS。
+- [x] **M11.3 编写 M11 单元测试并通过**
+  - 新增 `tests/quiz-engine.test.mjs`，覆盖：单选/多选归一化判分、本地抽卡与抽错题组卷、AI 题集 JSON 合法/非法解析拦截、历史记录 30 条 FIFO 截断、A4 空白卷与答案卷 HTML 渲染及 XSS 转义。
+
+---
+
+## Milestone 12：模拟测验 Host HTTP API 与错题/卡片闭环
+
+- [x] **M12.1 实现 6 个模拟测验 HTTP 路由（`src/api/routes.js`）**
+  - `POST /quiz/generate`：支持 AI 组卷（注入 `getQuizStyleInstruction`）与本地离线组卷。
+  - `POST /quiz/grade-subjective`：直连 DSH 模型按采分点批改主观题。
+  - `POST /quiz/complete`：客观题自动判分 + 合并主观自评/AI 批改 + 写入测验历史 + 可选记录专注时长 + 可选回写 `sourceCardId` 的 SM-2/FSRS 进度（答对=4 / 漏点=3 / 不会=1）+ 当 `preferences.quizWrongImportMode === 'auto'` 时自动批量写入错题本（重复跳过不中断）。
+  - `POST /quiz/import-mistakes`：批量将结算页勾选的错题写入 `错题本.md`（复用跨进程写锁与去重机制）。
+  - `GET /quiz/history`：返回最近 30 场测验历史。
+  - `POST /quiz/export`：返回 A4 仿真试卷可打印 HTML（`mode: "paper" | "answer"`）。
+- [x] **M12.2 编写 M12 HTTP 集成测试并通过**
+  - 在 `tests/routes.test.mjs` 补充模拟测验全链路测试（本地抽卡组卷 → 交卷判分 → SM-2 联动 → `confirm` 手动入库与 `auto` 自动入库去重 → 历史查询 → A4 试卷导出）。
+
+---
+
+## Milestone 13：独立「模拟测验」Tab 前端 UI（`src/client.js`）
+
+- [x] **M13.1 新增第 6 个独立 Tab「模拟测验」与组卷配置页**
+  - 支持切换来源（AI 按科目 / AI 攻克木桶短板 / AI 按知识库文档 / AI 仿照真题卷出新题 / 本地背诵卡抽考 / 本地错题重做）、选择题型配比或题数、设置可选倒计时与「联动更新背诵卡进度」开关，下方附最近测验历史列表。
+- [x] **M13.2 实现沉浸式作答页**
+  - 顶部进度条 + 题号快速跳转 + 计时器 + 不确定标记；单选/多选点击作答、主观题多行输入；支持随时导出「空白 A4 打印卷」或点击「交卷」。
+- [x] **M13.3 实现交卷结算、主观批改、错题入库与 A4 打印导出**
+  - 交卷瞬间展示客观题得分；主观题提供「一键 AI 采分点批改」与「对照采分点自评（答对/漏点/不会）」双选；
+  - 根据 `preferences.quizWrongImportMode` 展示「自动入库结果」或「默认全勾选错题 + 微调失分原因 + 一键批量写入错题本」；
+  - 提供「打印空白重做卷（A4）」与「打印答案与解析卷（A4）」一键弹出打印预览窗口，完成后派发 `zikao-workbench:updated` 同步侧栏角标与概览。
+
+---
+
+## Milestone 14：v1.3.0 全量验证、Codex 独立审查与沙盒实测
+
+- [x] **M14.1 全量语法校验与自动化测试通过**
+  - `npm run check && npm test` 100% 通过（42/42）。
+- [x] **M14.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1**
+  - 已完成 Codex CLI 独立审计（产出 3 个 P0、10 个 P1、5 个 P2），全部问题已清零并复测 42/42 全通过。
+- [x] **M14.3 独立纯净 DSH 沙盒实测并确认提交发布 `v1.3.0`**
+  - 已在隔离端口 `3457` 全链路实测通过（0 控制台报错）：6 种来源组卷（含仿照真题卷）、10 分钟倒计时、切 Tab 草稿完整保留、交卷自评与 `POST /quiz/complete`（201）结算、SM-2/FSRS 联动 3 张、确认入库 1 道错题（错题本角标实时 +1）、历史记录入库数同步回写、`POST /quiz/export`（200）A4 仿真试卷 HTML 渲染及 WebView 弹窗拦截自动下载降级。

@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
       tabToday: '今日驾驶舱',
       tabCards: '卡片复习',
       tabMistakes: '错题本',
+      tabQuiz: '模拟测验',
       tabKb: '本地知识库',
       tabPlan: '考期与配置',
       refresh: '刷新',
@@ -30,6 +31,7 @@ window.__ModuleLoader__.load({
       tabToday: 'Today',
       tabCards: 'Cards',
       tabMistakes: 'Mistakes',
+      tabQuiz: 'Mock Exam',
       tabKb: 'Knowledge Base',
       tabPlan: 'Plan & Config',
       refresh: 'Refresh',
@@ -112,6 +114,13 @@ window.__ModuleLoader__.load({
         .zw-dock-popover { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 9998; width: 256px; padding: 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.28)); background: var(--dsw-alias-bg-layer-1, #ffffff); color: var(--dsw-alias-label-primary, #1f2937); box-shadow: 0 8px 24px rgba(0,0,0,0.18); font-size: 12.5px; }
         .zw-side-icon-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; }
         .zw-side-badge { position: absolute; top: -5px; right: -7px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; box-sizing: border-box; pointer-events: none; }
+        .zw-quiz-opt { display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.28)); background: transparent; color: inherit; cursor: pointer; font-size: 13.5px; margin-bottom: 8px; }
+        .zw-quiz-opt.selected { border-color: #4f46e5; background: rgba(79,70,229,0.12); font-weight: 600; }
+        .zw-quiz-nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+        .zw-quiz-num { min-width: 32px; height: 30px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3)); background: transparent; color: inherit; cursor: pointer; font-size: 12.5px; font-weight: 600; }
+        .zw-quiz-num.answered { background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.5); color: #10b981; }
+        .zw-quiz-num.flagged { background: rgba(245,158,11,0.18); border-color: rgba(245,158,11,0.6); color: #d97706; }
+        .zw-quiz-num.current { background: #4f46e5; border-color: #4f46e5; color: #fff; }
       `
       document.head.appendChild(style)
     }
@@ -2177,6 +2186,801 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function extractOptionLetter(optText, idx) {
+      const m = String(optText || '').trim().match(/^([A-F])[\.、\s:：)]/i)
+      if (m) return m[1].toUpperCase()
+      return String.fromCharCode(65 + idx)
+    }
+
+    function normalizeClientLetters(raw) {
+      const letters = String(raw || '').toUpperCase().match(/[A-F]/g) || []
+      return [...new Set(letters)].sort().join('')
+    }
+
+    const QUIZ_DRAFT_KEY = 'zikao-workbench:quiz-draft'
+
+    function loadQuizDraft() {
+      try {
+        const raw = window.sessionStorage.getItem(QUIZ_DRAFT_KEY)
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        if (parsed && parsed.paper && Array.isArray(parsed.paper.items) && parsed.paper.items.length > 0 && parsed.attemptId) {
+          return parsed
+        }
+      } catch {
+        // ignore
+      }
+      return null
+    }
+
+    function saveQuizDraft(draft) {
+      try {
+        if (!draft) window.sessionStorage.removeItem(QUIZ_DRAFT_KEY)
+        else window.sessionStorage.setItem(QUIZ_DRAFT_KEY, JSON.stringify(draft))
+      } catch {
+        // ignore
+      }
+    }
+
+    function roundHalf(v) {
+      return Math.round(Number(v) * 2) / 2
+    }
+
+    function MockExamTab({ courses, quizWrongImportMode, refreshTick, onNotify, onOverviewChanged }) {
+      const savedDraft = useRef(loadQuizDraft())
+      const [phase, setPhase] = useState(() => (savedDraft.current ? 'taking' : 'setup')) // setup | taking | review
+      const [courseCode, setCourseCode] = useState(savedDraft.current?.paper?.courseCode || courses?.[0]?.code || '')
+      const [source, setSource] = useState(savedDraft.current?.paper?.source || 'local_cards')
+      const [preset, setPreset] = useState('quick5')
+      const [localCount, setLocalCount] = useState('5')
+      const [timeLimitMin, setTimeLimitMin] = useState('0')
+      const [kbDocs, setKbDocs] = useState([])
+      const [kbDocsLoading, setKbDocsLoading] = useState(false)
+      const [selectedDocId, setSelectedDocId] = useState('')
+      const [syncCards, setSyncCards] = useState(savedDraft.current ? Boolean(savedDraft.current.syncCards) : true)
+      const [recordFocus, setRecordFocus] = useState(savedDraft.current ? Boolean(savedDraft.current.recordFocus) : true)
+      const [history, setHistory] = useState([])
+      const [busy, setBusy] = useState(false)
+
+      // 作答状态
+      const [paper, setPaper] = useState(savedDraft.current?.paper || null)
+      const [attemptId, setAttemptId] = useState(savedDraft.current?.attemptId || '')
+      const [currentIdx, setCurrentIdx] = useState(savedDraft.current?.currentIdx || 0)
+      const [answers, setAnswers] = useState(savedDraft.current?.answers || {})
+      const [flagged, setFlagged] = useState(savedDraft.current?.flagged || {})
+      const [startedAtMs, setStartedAtMs] = useState(savedDraft.current?.startedAtMs || 0)
+      const [deadlineMs, setDeadlineMs] = useState(savedDraft.current?.deadlineMs || 0)
+      const [nowMs, setNowMs] = useState(Date.now())
+
+      // 结算与批改状态
+      const [subjectiveGrades, setSubjectiveGrades] = useState({})
+      const [gradingAi, setGradingAi] = useState(false)
+      const [finalResult, setFinalResult] = useState(null)
+      const [completeError, setCompleteError] = useState('')
+      const [selectedWrongIds, setSelectedWrongIds] = useState({})
+      const [wrongReasons, setWrongReasons] = useState({})
+      const [importingWrong, setImportingWrong] = useState(false)
+      const [manualImportedDone, setManualImportedDone] = useState(false)
+      const [failedImportMsg, setFailedImportMsg] = useState('')
+
+      const activeAttemptRef = useRef(savedDraft.current?.attemptId || '')
+      const gradeReqSeqRef = useRef(0)
+      const importReqSeqRef = useRef(0)
+      const autoSubmittedRef = useRef(false)
+
+      const fetchHistory = useCallback(async () => {
+        try {
+          const res = await apiFetch('/quiz/history')
+          setHistory(res.items || [])
+        } catch {
+          // ignore
+        }
+      }, [])
+
+      useEffect(() => {
+        fetchHistory()
+      }, [fetchHistory, refreshTick])
+
+      // 切换科目或来源时立即清空文档列表并禁止组卷（解决 P1-08）
+      useEffect(() => {
+        if (source !== 'ai_kb' && source !== 'ai_exam_mimic') {
+          setKbDocs([])
+          setSelectedDocId('')
+          setKbDocsLoading(false)
+          return
+        }
+        let cancelled = false
+        setKbDocs([])
+        setSelectedDocId('')
+        setKbDocsLoading(true)
+        const qs = new URLSearchParams()
+        if (courseCode) qs.set('course', courseCode)
+        if (source === 'ai_exam_mimic') qs.set('docType', 'exam')
+        apiFetch(`/kb/docs?${qs.toString()}`)
+          .then((res) => {
+            if (cancelled) return
+            const list = [...(res.items || [])]
+            setKbDocs(list)
+            setSelectedDocId(list[0]?.docId || '')
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setKbDocs([])
+              setSelectedDocId('')
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setKbDocsLoading(false)
+          })
+        return () => { cancelled = true }
+      }, [source, courseCode])
+
+      // 保存作答草稿，切 Tab 不丢失（解决 P1-09）
+      useEffect(() => {
+        if (phase === 'taking' && paper && attemptId) {
+          saveQuizDraft({ paper, attemptId, currentIdx, answers, flagged, startedAtMs, deadlineMs, syncCards, recordFocus })
+        }
+      }, [phase, paper, attemptId, currentIdx, answers, flagged, startedAtMs, deadlineMs, syncCards, recordFocus])
+
+      useEffect(() => {
+        if (phase !== 'taking' || !startedAtMs) return undefined
+        const id = setInterval(() => setNowMs(Date.now()), 500)
+        return () => clearInterval(id)
+      }, [phase, startedAtMs])
+
+      const elapsedSec = startedAtMs ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : 0
+      const remainingSec = deadlineMs > 0 ? Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000)) : null
+
+      const finalizeQuiz = useCallback(
+        async (nextSubjGrades, targetPaper = paper, targetAttemptId = attemptId) => {
+          if (!targetPaper || !targetAttemptId || busy) return
+          const myAttempt = targetAttemptId
+          setBusy(true)
+          setCompleteError('')
+          try {
+            const actualDurationSec = startedAtMs ? Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)) : elapsedSec
+            const res = await apiFetch('/quiz/complete', {
+              method: 'POST',
+              body: JSON.stringify({
+                attemptId: myAttempt,
+                paper: targetPaper,
+                answers,
+                subjectiveGrades: nextSubjGrades,
+                durationSec: actualDurationSec,
+                recordFocus,
+                syncCards: targetPaper.source === 'local_cards' ? syncCards : false,
+              }),
+            })
+            if (activeAttemptRef.current !== myAttempt) return
+            saveQuizDraft(null)
+            setFinalResult(res)
+            const sel = {}
+            const reasons = {}
+            for (const wi of res.wrongItems || []) {
+              sel[wi.id] = true
+              reasons[wi.id] = wi.mistakePayload.reason
+            }
+            setSelectedWrongIds(sel)
+            setWrongReasons(reasons)
+            await fetchHistory()
+            await onOverviewChanged()
+            if (res.autoImported) {
+              onNotify(`测验已结算（得分率 ${res.session.accuracyPct}%），自动入库 ${res.autoImported.addedCount} 道错题`)
+            } else {
+              onNotify(`测验已结算（得分率 ${res.session.accuracyPct}%）`)
+            }
+          } catch (err) {
+            if (activeAttemptRef.current !== myAttempt) return
+            setCompleteError(err.message)
+            onNotify(`结算失败：${err.message}`)
+          } finally {
+            setBusy(false)
+          }
+        },
+        [paper, attemptId, busy, startedAtMs, elapsedSec, answers, recordFocus, syncCards, fetchHistory, onOverviewChanged, onNotify],
+      )
+
+      const handleSubmitPaper = useCallback(async () => {
+        if (!paper) return
+        const hasSubjective = paper.items.some((it) => it.type === 'term' || it.type === 'short')
+        saveQuizDraft(null)
+        setPhase('review')
+        if (!hasSubjective) {
+          await finalizeQuiz({}, paper, attemptId)
+        }
+      }, [paper, attemptId, finalizeQuiz])
+
+      // 倒计时自然归零自动单次交卷（解决 P1-09）
+      useEffect(() => {
+        if (phase === 'taking' && deadlineMs > 0 && remainingSec === 0 && !autoSubmittedRef.current) {
+          autoSubmittedRef.current = true
+          onNotify('倒计时已到，已自动交卷！')
+          void handleSubmitPaper()
+        }
+      }, [phase, deadlineMs, remainingSec, onNotify, handleSubmitPaper])
+
+      function resetToSetup() {
+        activeAttemptRef.current = ''
+        gradeReqSeqRef.current += 1
+        importReqSeqRef.current += 1
+        autoSubmittedRef.current = false
+        saveQuizDraft(null)
+        setPaper(null)
+        setAttemptId('')
+        setFinalResult(null)
+        setCompleteError('')
+        setManualImportedDone(false)
+        setFailedImportMsg('')
+        setPhase('setup')
+      }
+
+      async function handleGeneratePaper() {
+        if (!courseCode || busy || kbDocsLoading) return
+        if ((source === 'ai_kb' || source === 'ai_exam_mimic') && !selectedDocId) {
+          onNotify(source === 'ai_exam_mimic' ? '请先在「本地知识库」上传或标注一份「真题 / 习题」资料' : '请先在「本地知识库」导入对应科目的资料')
+          return
+        }
+        setBusy(true)
+        try {
+          const payload = {
+            source,
+            courseCode,
+            preset,
+            count: Number(localCount) || 5,
+            docId: selectedDocId || undefined,
+          }
+          const res = await apiFetch('/quiz/generate', { method: 'POST', body: JSON.stringify(payload) })
+          const nextAttemptId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+          const now = Date.now()
+          const limitMins = Number(timeLimitMin) || 0
+          activeAttemptRef.current = nextAttemptId
+          gradeReqSeqRef.current += 1
+          importReqSeqRef.current += 1
+          autoSubmittedRef.current = false
+          setPaper(res.paper)
+          setAttemptId(nextAttemptId)
+          setCurrentIdx(0)
+          setAnswers({})
+          setFlagged({})
+          setSubjectiveGrades({})
+          setFinalResult(null)
+          setCompleteError('')
+          setSelectedWrongIds({})
+          setWrongReasons({})
+          setManualImportedDone(false)
+          setFailedImportMsg('')
+          setStartedAtMs(now)
+          setDeadlineMs(limitMins > 0 ? now + limitMins * 60 * 1000 : 0)
+          setNowMs(now)
+          setPhase('taking')
+          onNotify(`已生成 ${res.paper.items.length} 道模拟题（满分 ${res.paper.totalScore} 分）`)
+        } catch (err) {
+          onNotify(`组卷失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      function toggleOption(qItem, letter) {
+        setAnswers((prev) => {
+          if (qItem.type === 'single') {
+            return { ...prev, [qItem.id]: letter }
+          }
+          const cur = normalizeClientLetters(prev[qItem.id] || '')
+          const set = new Set(cur.split('').filter(Boolean))
+          if (set.has(letter)) set.delete(letter)
+          else set.add(letter)
+          return { ...prev, [qItem.id]: [...set].sort().join('') }
+        })
+      }
+
+      async function handleAiGradeSubjective() {
+        if (!paper || gradingAi || finalResult) return
+        const subjItems = paper.items
+          .filter((it) => it.type === 'term' || it.type === 'short')
+          .map((it) => ({
+            id: it.id,
+            type: it.type,
+            stem: it.stem,
+            standardAnswer: it.answer,
+            userAnswer: String(answers[it.id] || ''),
+            maxScore: it.score || 10,
+          }))
+        if (subjItems.length === 0) return
+        const myAttempt = activeAttemptRef.current
+        const mySeq = ++gradeReqSeqRef.current
+        setGradingAi(true)
+        try {
+          const res = await apiFetch('/quiz/grade-subjective', {
+            method: 'POST',
+            body: JSON.stringify({ courseCode: paper.courseCode, items: subjItems }),
+          })
+          if (activeAttemptRef.current !== myAttempt || gradeReqSeqRef.current !== mySeq) return
+          const next = { ...subjectiveGrades }
+          for (const g of res.grades || []) {
+            next[g.id] = g
+          }
+          setSubjectiveGrades(next)
+          onNotify(`AI 已按采分点批改 ${subjItems.length} 道主观题，核对无误后点击「确认定稿并结算」`)
+        } catch (err) {
+          if (activeAttemptRef.current !== myAttempt || gradeReqSeqRef.current !== mySeq) return
+          onNotify(`AI 批改失败（可改用下方对照自评）：${err.message}`)
+        } finally {
+          if (gradeReqSeqRef.current === mySeq) setGradingAi(false)
+        }
+      }
+
+      async function handleManualImportMistakes() {
+        if (!finalResult || importingWrong) return
+        const chosen = (finalResult.wrongItems || []).filter((wi) => selectedWrongIds[wi.id])
+        const toImport = chosen.map((wi) => ({
+          ...wi.mistakePayload,
+          reason: (wrongReasons[wi.id] || wi.mistakePayload.reason || '模拟测验答错').trim(),
+        }))
+        if (toImport.length === 0) {
+          onNotify('请至少勾选 1 道错题')
+          return
+        }
+        const myAttempt = activeAttemptRef.current
+        const mySeq = ++importReqSeqRef.current
+        setImportingWrong(true)
+        setFailedImportMsg('')
+        try {
+          const res = await apiFetch('/quiz/import-mistakes', {
+            method: 'POST',
+            body: JSON.stringify({
+              courseCode: paper?.courseCode,
+              sessionId: finalResult.session?.sessionId,
+              items: toImport,
+            }),
+          })
+          if (activeAttemptRef.current !== myAttempt || importReqSeqRef.current !== mySeq) return
+          await fetchHistory()
+          await onOverviewChanged()
+          if (res.failedCount > 0) {
+            const failedIdxSet = new Set((res.failedItems || []).map((f) => f.index))
+            const nextSel = {}
+            chosen.forEach((wi, idx) => {
+              if (failedIdxSet.has(idx)) nextSel[wi.id] = true
+            })
+            setSelectedWrongIds(nextSel)
+            setFailedImportMsg(`已写入 ${res.addedCount} 道，重复跳过 ${res.skippedCount} 道，失败 ${res.failedCount} 道（已保留失败项可重试）`)
+            onNotify(`部分写入失败：成功 ${res.addedCount}，失败 ${res.failedCount}`)
+          } else {
+            setManualImportedDone(true)
+            onNotify(`已写入 ${res.addedCount} 道错题${res.skippedCount > 0 ? `，重复跳过 ${res.skippedCount} 道` : ''}`)
+          }
+        } catch (err) {
+          if (activeAttemptRef.current !== myAttempt || importReqSeqRef.current !== mySeq) return
+          setFailedImportMsg(`错题入库失败：${err.message}`)
+          onNotify(`错题入库失败：${err.message}`)
+        } finally {
+          if (importReqSeqRef.current === mySeq) setImportingWrong(false)
+        }
+      }
+
+      async function handleExportPrint(mode) {
+        if (!paper) return
+        // 在用户点击同步时机尝试打开预览窗，避免异步 fetch 后被浏览器/WebView 拦截弹窗
+        const popup = window.open('', '_blank')
+        try {
+          const res = await fetch(`${API}/quiz/export`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              paper,
+              answers,
+              gradedItems: finalResult?.gradedItems || [],
+              mode,
+            }),
+          })
+          if (!res.ok) {
+            if (popup && !popup.closed) popup.close()
+            onNotify('生成打印试卷失败')
+            return
+          }
+          const html = await res.text()
+          if (popup && !popup.closed) {
+            popup.document.open()
+            popup.document.write(html)
+            popup.document.close()
+            return
+          }
+          // 嵌入式 WebView 拦截弹窗时优雅降级为直接下载 A4 可打印 HTML 文件
+          const blob = new Blob([html], { type: 'text/html; charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          const safeName = String(paper.title || '模拟测验试卷').replace(/[\\/:*?"<>|]/g, '_')
+          a.href = url
+          a.download = `${safeName}-${mode === 'answer' ? '答案解析' : '空白卷'}-A4.html`
+          document.body.appendChild(a)
+          a.click()
+          a.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 10000)
+          onNotify('已下载 A4 仿真试卷 HTML，用浏览器打开按 Cmd/Ctrl+P 即可打印或存 PDF')
+        } catch (err) {
+          if (popup && !popup.closed) popup.close()
+          onNotify(`导出打印卷失败：${err.message}`)
+        }
+      }
+
+      const displaySec = remainingSec !== null ? remainingSec : elapsedSec
+      const mm = String(Math.floor(displaySec / 60)).padStart(2, '0')
+      const ss = String(displaySec % 60).padStart(2, '0')
+
+      if (phase === 'setup') {
+        return h(
+          'div',
+          null,
+          h(
+            'div',
+            { className: 'zw-card' },
+            h(
+              'div',
+              { className: 'zw-card-title' },
+              h('span', null, '沉浸式模拟测验（支持 AI 组卷 / 仿照真题卷 / 离线抽考 + A4 试卷打印）'),
+              h('span', { className: 'zw-pill' }, `错题入库策略：${quizWrongImportMode === 'auto' ? '判错自动入库' : '结算页确认后入库'}`),
+            ),
+            h(
+              'div',
+              { className: 'zw-row', style: { marginBottom: 10 } },
+              h(
+                'select',
+                { className: 'zw-input', value: courseCode, onChange: (e) => setCourseCode(e.target.value) },
+                (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+              ),
+              h(
+                'select',
+                { className: 'zw-input', value: source, onChange: (e) => setSource(e.target.value) },
+                h('option', { value: 'local_cards' }, '离线 · 从背诵卡抽考（优先木桶短板）'),
+                h('option', { value: 'local_mistakes' }, '离线 · 待复盘错题回炉重做卷'),
+                h('option', { value: 'ai_weakest' }, 'AI · 专攻木桶最弱考点出卷'),
+                h('option', { value: 'ai_course' }, 'AI · 按科目考纲全真出卷'),
+                h('option', { value: 'ai_exam_mimic' }, 'AI · 仿照知识库真题卷出新题'),
+                h('option', { value: 'ai_kb' }, 'AI · 严格依据知识库讲义出卷'),
+              ),
+              source.startsWith('ai_')
+                ? h(
+                    'select',
+                    { className: 'zw-input', value: preset, onChange: (e) => setPreset(e.target.value) },
+                    h('option', { value: 'quick5' }, '快速 5 题（3单选+1多选+1简答）'),
+                    h('option', { value: 'objective5' }, '客观冲刺 5 题（3单选+2多选）'),
+                    h('option', { value: 'full8' }, '全真小卷 8 题（4单+2多+1名解+1简答）'),
+                  )
+                : h(
+                    'select',
+                    { className: 'zw-input', value: localCount, onChange: (e) => setLocalCount(e.target.value) },
+                    ['3', '5', '8', '10'].map((n) => h('option', { key: n, value: n }, `抽取 ${n} 题`)),
+                  ),
+              h(
+                'select',
+                { className: 'zw-input', value: timeLimitMin, title: '计时方式', onChange: (e) => setTimeLimitMin(e.target.value) },
+                h('option', { value: '0' }, '计时：不限时'),
+                h('option', { value: '10' }, '倒计时：10 分钟'),
+                h('option', { value: '15' }, '倒计时：15 分钟'),
+                h('option', { value: '30' }, '倒计时：30 分钟'),
+              ),
+            ),
+            source === 'ai_kb' || source === 'ai_exam_mimic'
+              ? h(
+                  'div',
+                  { className: 'zw-row', style: { marginBottom: 10 } },
+                  h('span', { className: 'zw-sub' }, source === 'ai_exam_mimic' ? '选择作为仿照模板的真题卷：' : '选择命题依据文档：'),
+                  kbDocsLoading
+                    ? h('span', { className: 'zw-sub' }, '正在加载知识库文档…')
+                    : kbDocs.length === 0
+                      ? h('span', { className: 'zw-sub', style: { color: '#d97706' } }, source === 'ai_exam_mimic' ? '该科目暂无「真题 / 习题」分类文档，请先在本地知识库上传或修改资料分类' : '该科目知识库暂无文档，请先到「本地知识库」导入讲义')
+                      : h(
+                          'select',
+                          { className: 'zw-input', value: selectedDocId, onChange: (e) => setSelectedDocId(e.target.value), style: { flex: 1 } },
+                          kbDocs.map((d) => h('option', { key: d.docId, value: d.docId }, `${d.docType === 'exam' ? '[真题] ' : ''}${d.title}（${d.charCount} 字）`)),
+                        ),
+                )
+              : null,
+            h(
+              'div',
+              { className: 'zw-row', style: { marginBottom: 12 } },
+              source === 'local_cards'
+                ? h(
+                    'label',
+                    { className: 'zw-row', style: { fontSize: 13, cursor: 'pointer' } },
+                    h('input', { type: 'checkbox', checked: syncCards, onChange: (e) => setSyncCards(e.target.checked) }),
+                    '交卷同步更新背诵卡 SM-2 / FSRS 进度',
+                  )
+                : null,
+              h(
+                'label',
+                { className: 'zw-row', style: { fontSize: 13, cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: recordFocus, onChange: (e) => setRecordFocus(e.target.checked) }),
+                '交卷自动计入今日专注时长',
+              ),
+            ),
+            h(
+              'button',
+              { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy || kbDocsLoading, onClick: handleGeneratePaper },
+              busy ? '正在组卷中…' : '开始模拟测验',
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zw-card' },
+            h('div', { className: 'zw-card-title' }, `最近测验记录（${history.length} 场）`),
+            history.length === 0
+              ? h('p', { className: 'zw-sub', style: { margin: 0 } }, '还没有模拟测验记录，开始第一场小测吧。')
+              : history.slice(0, 10).map((s) =>
+                  h(
+                    'div',
+                    { key: s.sessionId, className: 'zw-weak-row' },
+                    h(
+                      'div',
+                      { className: 'zw-row' },
+                      h('span', { className: `zw-pill zw-score-${scoreToneClass(s.accuracyPct)}` }, `${s.accuracyPct}%`),
+                      h('strong', null, s.title),
+                      h('span', { className: 'zw-sub' }, `${s.date} · ${s.earnedScore}/${s.totalScore} 分 · 错 ${s.wrongCount} 题 · 入库 ${s.importedMistakesCount || 0} 题 · 用时 ${Math.max(1, Math.round((s.durationSec || 0) / 60))} 分钟`),
+                    ),
+                  ),
+                ),
+          ),
+        )
+      }
+
+      if (phase === 'taking' && paper) {
+        const curQ = paper.items[currentIdx]
+        const curAns = answers[curQ.id] || ''
+        const typeLabel = curQ.type === 'single' ? '单选题' : curQ.type === 'multiple' ? '多选题' : curQ.type === 'term' ? '名词解释' : '简答题'
+        return h(
+          'div',
+          null,
+          h(
+            'div',
+            { className: 'zw-card' },
+            h(
+              'div',
+              { className: 'zw-card-title' },
+              h('span', null, `${paper.title}（第 ${currentIdx + 1} / ${paper.items.length} 题）`),
+              h(
+                'div',
+                { className: 'zw-row' },
+                h('span', { className: `zw-pill ${remainingSec !== null && remainingSec <= 60 ? 'zw-score-weak' : ''}` }, `${remainingSec !== null ? '⏳ 剩余 ' : '⏱ '}${mm}:${ss}`),
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPrint('paper') }, '🖨 打印空白 A4 卷'),
+                h('button', { type: 'button', className: 'zw-btn', onClick: resetToSetup }, '放弃返回'),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'zw-quiz-nav' },
+              paper.items.map((it, idx) => {
+                const isAns = Boolean(String(answers[it.id] || '').trim())
+                const cls = idx === currentIdx ? 'current' : flagged[it.id] ? 'flagged' : isAns ? 'answered' : ''
+                return h('button', { key: it.id, type: 'button', className: `zw-quiz-num ${cls}`, onClick: () => setCurrentIdx(idx) }, String(idx + 1))
+              }),
+            ),
+            h(
+              'div',
+              { className: 'zw-flashcard', style: { marginBottom: 12 } },
+              h(
+                'div',
+                { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 8 } },
+                h(
+                  'div',
+                  { className: 'zw-row' },
+                  h('span', { className: 'zw-pill' }, `${typeLabel} · ${curQ.score} 分`),
+                  h('span', { className: 'zw-pill' }, curQ.tag || '综合考点'),
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `zw-btn ${flagged[curQ.id] ? 'zw-btn-warn' : ''}`,
+                    onClick: () => setFlagged((prev) => ({ ...prev, [curQ.id]: !prev[curQ.id] })),
+                  },
+                  flagged[curQ.id] ? '⚑ 已标不确定' : '⚐ 标记不确定',
+                ),
+              ),
+              h('div', { className: 'zw-flash-q', style: { whiteSpace: 'pre-wrap' } }, `${currentIdx + 1}. ${curQ.stem}`),
+              curQ.type === 'single' || curQ.type === 'multiple'
+                ? h(
+                    'div',
+                    null,
+                    (curQ.options || []).map((opt, oIdx) => {
+                      const letter = extractOptionLetter(opt, oIdx)
+                      const isSel = normalizeClientLetters(curAns).includes(letter)
+                      return h(
+                        'button',
+                        {
+                          key: letter,
+                          type: 'button',
+                          className: `zw-quiz-opt ${isSel ? 'selected' : ''}`,
+                          onClick: () => toggleOption(curQ, letter),
+                        },
+                        opt,
+                      )
+                    }),
+                  )
+                : h('textarea', {
+                    className: 'zw-textarea',
+                    rows: 6,
+                    placeholder: '在此输入你的作答要点（交卷后可一键 AI 按采分点批改或对照参考答案自评）…',
+                    value: curAns,
+                    onChange: (e) => setAnswers((prev) => ({ ...prev, [curQ.id]: e.target.value })),
+                  }),
+            ),
+            h(
+              'div',
+              { className: 'zw-row', style: { justifyContent: 'space-between' } },
+              h(
+                'button',
+                { type: 'button', className: 'zw-btn', disabled: currentIdx === 0, onClick: () => setCurrentIdx((i) => Math.max(0, i - 1)) },
+                '← 上一题',
+              ),
+              h(
+                'div',
+                { className: 'zw-row' },
+                currentIdx < paper.items.length - 1
+                  ? h('button', { type: 'button', className: 'zw-btn zw-btn-primary', onClick: () => setCurrentIdx((i) => i + 1) }, '下一题 →')
+                  : null,
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy, onClick: handleSubmitPaper }, '交卷判分'),
+              ),
+            ),
+          ),
+        )
+      }
+
+      // phase === 'review'
+      const objList = (paper?.items || []).filter((it) => it.type === 'single' || it.type === 'multiple')
+      const subjList = (paper?.items || []).filter((it) => it.type === 'term' || it.type === 'short')
+      const objEarned = roundHalf(
+        objList.reduce((sum, it) => {
+          const ok = normalizeClientLetters(answers[it.id] || '') === normalizeClientLetters(it.answer)
+          return sum + (ok ? Number(it.score || 2) : 0)
+        }, 0),
+      )
+      const objTotal = roundHalf(objList.reduce((sum, it) => sum + Number(it.score || 2), 0))
+      const objCorrectCount = objList.filter((it) => normalizeClientLetters(answers[it.id] || '') === normalizeClientLetters(it.answer)).length
+      const allSubjGraded = subjList.every((it) => Boolean(subjectiveGrades[it.id]))
+      const gradedById = Object.fromEntries((finalResult?.gradedItems || []).map((g) => [g.id, g]))
+
+      return h(
+        'div',
+        null,
+        h(
+          'div',
+          { className: 'zw-card' },
+          h(
+            'div',
+            { className: 'zw-card-title' },
+            h('span', null, `${paper?.title || '模拟测验'} · 交卷结算`),
+            h(
+              'div',
+              { className: 'zw-row' },
+              h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPrint('paper') }, '🖨 打印空白卷（A4）'),
+              h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPrint('answer') }, '🖨 打印答案解析卷（A4）'),
+              h('button', { type: 'button', className: 'zw-btn', onClick: resetToSetup }, '再来一套'),
+            ),
+          ),
+          finalResult
+            ? h(
+                'div',
+                { className: 'zw-grid' },
+                h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, `${finalResult.session.earnedScore} / ${finalResult.session.totalScore}`), h('div', { className: 'zw-kpi-label' }, `总得分（正确率 ${finalResult.session.accuracyPct}%）`)),
+                h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, `${finalResult.wrongItems.length} 题`), h('div', { className: 'zw-kpi-label' }, `待巩固错题 · 用时 ${Math.max(1, Math.round((finalResult.session.durationSec || 0) / 60))} 分钟`)),
+                h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, `${finalResult.syncedCardsCount || 0} 张`), h('div', { className: 'zw-kpi-label' }, '已联动更新背诵卡进度')),
+              )
+            : subjList.length === 0
+              ? h(
+                  'div',
+                  { className: completeError ? 'zw-error' : 'zw-warn-box' },
+                  h('div', { style: { fontWeight: 600, marginBottom: 6 } }, completeError ? `客观卷结算失败：${completeError}` : `客观题即时得分：${objEarned} / ${objTotal} 分（正确 ${objCorrectCount} / ${objList.length} 题），正在保存结算记录…`),
+                  completeError
+                    ? h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy, onClick: () => finalizeQuiz({}, paper, attemptId) }, '重试结算')
+                    : null,
+                )
+              : h(
+                  'div',
+                  { className: 'zw-warn-box' },
+                  objList.length > 0
+                    ? h('div', { style: { marginBottom: 6, fontWeight: 700 } }, `客观题即时得分：${objEarned} / ${objTotal} 分（正确 ${objCorrectCount} / ${objList.length} 题）`)
+                    : null,
+                  h('div', { style: { marginBottom: 8 } }, '本卷含主观题，请先「一键 AI 按采分点批改」或逐题对照自评，再点击「确认定稿并结算」。'),
+                  completeError ? h('div', { style: { color: '#ef4444', marginBottom: 8 } }, `结算失败：${completeError}`) : null,
+                  h(
+                    'div',
+                    { className: 'zw-row' },
+                    h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: gradingAi || busy, onClick: handleAiGradeSubjective }, gradingAi ? 'AI 批改中…' : '✨ 一键 AI 按采分点批改主观题'),
+                    h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy || gradingAi || !allSubjGraded, onClick: () => finalizeQuiz(subjectiveGrades, paper, attemptId) }, busy ? '结算中…' : allSubjGraded ? '确认定稿并结算' : `还有 ${subjList.filter((it) => !subjectiveGrades[it.id]).length} 道主观题待评`),
+                  ),
+                ),
+        ),
+        finalResult && finalResult.wrongItems.length > 0
+          ? h(
+              'div',
+              { className: 'zw-card' },
+              h('div', { className: 'zw-card-title' }, '错题入库闭环'),
+              finalResult.autoImported
+                ? h(
+                    'div',
+                    { className: 'zw-sub', style: { color: finalResult.autoImported.failedCount > 0 ? '#d97706' : '#10b981', fontWeight: 600 } },
+                    `已按你的设置自动入库 ${finalResult.autoImported.addedCount} 道错题${finalResult.autoImported.skippedCount > 0 ? `，重复跳过 ${finalResult.autoImported.skippedCount} 道` : ''}${finalResult.autoImported.failedCount > 0 ? `，失败 ${finalResult.autoImported.failedCount} 道` : ''}。`,
+                  )
+                : manualImportedDone
+                  ? h('div', { className: 'zw-sub', style: { color: '#10b981', fontWeight: 600 } }, '选中的错题已写入 错题本.md，可前往「错题本」Tab 复盘。')
+                  : h(
+                      'div',
+                      null,
+                      failedImportMsg ? h('div', { className: 'zw-warn-box', style: { marginBottom: 8 } }, failedImportMsg) : null,
+                      finalResult.wrongItems.map((wi) =>
+                        h(
+                          'div',
+                          { key: wi.id, className: 'zw-weak-row' },
+                          h(
+                            'label',
+                            { className: 'zw-row', style: { flex: 1, cursor: 'pointer' } },
+                            h('input', {
+                              type: 'checkbox',
+                              checked: Boolean(selectedWrongIds[wi.id]),
+                              onChange: (e) => setSelectedWrongIds((prev) => ({ ...prev, [wi.id]: e.target.checked })),
+                            }),
+                            h('strong', null, wi.mistakePayload.topic),
+                          ),
+                          h('input', {
+                            className: 'zw-input',
+                            style: { width: 220 },
+                            placeholder: '失分原因（可微调）',
+                            value: wrongReasons[wi.id] ?? wi.mistakePayload.reason,
+                            onChange: (e) => setWrongReasons((prev) => ({ ...prev, [wi.id]: e.target.value })),
+                          }),
+                        ),
+                      ),
+                      h(
+                        'button',
+                        { type: 'button', className: 'zw-btn zw-btn-primary', disabled: importingWrong, onClick: handleManualImportMistakes },
+                        importingWrong ? '正在写入错题本…' : `将选中 ${finalResult.wrongItems.filter((w) => selectedWrongIds[w.id]).length} 道错题写入错题本`,
+                      ),
+                    ),
+            )
+          : null,
+        (paper?.items || []).map((it, idx) => {
+          const isObj = it.type === 'single' || it.type === 'multiple'
+          const ua = String(answers[it.id] || '').trim()
+          const objPassed = isObj && normalizeClientLetters(ua) === normalizeClientLetters(it.answer)
+          const sg = subjectiveGrades[it.id] || null
+          const fg = gradedById[it.id] || null
+          const passed = fg ? fg.passed : (isObj ? objPassed : sg?.passed)
+          return h(
+            'div',
+            { key: it.id, className: 'zw-mistake-item' },
+            h(
+              'div',
+              { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 6 } },
+              h('strong', null, `第 ${idx + 1} 题 · ${it.tag || ''}（${it.score} 分）`),
+              passed === true
+                ? h('span', { className: 'zw-pill zw-score-good' }, '正确')
+                : passed === false
+                  ? h('span', { className: 'zw-pill zw-score-weak' }, '待巩固')
+                  : h('span', { className: 'zw-pill zw-score-mid' }, '待评'),
+            ),
+            h('div', { style: { whiteSpace: 'pre-wrap', marginBottom: 6 } }, it.stem),
+            (it.options || []).length > 0
+              ? h('div', { className: 'zw-sub', style: { marginBottom: 6 } }, it.options.join('  /  '))
+              : null,
+            h('div', { className: 'zw-sub', style: { marginBottom: 4 } }, `我的作答：${ua || '（未作答）'}`),
+            h('div', { style: { fontWeight: 600, marginBottom: 4, whiteSpace: 'pre-wrap' } }, `参考答案：${it.answer}`),
+            it.explanation ? h('div', { className: 'zw-sub', style: { marginBottom: 6, whiteSpace: 'pre-wrap' } }, `采分点解析：${it.explanation}`) : null,
+            sg?.feedback ? h('div', { className: 'zw-sub', style: { color: '#4f46e5', marginBottom: 6 } }, `AI 批改评语（${sg.earnedScore}/${sg.maxScore} 分）：${sg.feedback}`) : null,
+            !isObj && !finalResult
+              ? h(
+                  'div',
+                  { className: 'zw-row', style: { marginTop: 6 } },
+                  h('button', { type: 'button', disabled: gradingAi, className: `zw-btn ${sg?.selfRating === 'good' ? 'zw-btn-primary' : ''}`, onClick: () => setSubjectiveGrades((p) => ({ ...p, [it.id]: { selfRating: 'good', passed: true, earnedScore: it.score, maxScore: it.score, reason: '' } })) }, '自评：答对'),
+                  h('button', { type: 'button', disabled: gradingAi, className: `zw-btn ${sg?.selfRating === 'partial' ? 'zw-btn-warn' : ''}`, onClick: () => setSubjectiveGrades((p) => ({ ...p, [it.id]: { selfRating: 'partial', passed: false, earnedScore: roundHalf(it.score / 2), maxScore: it.score, reason: '主观题部分漏点' } })) }, `自评：部分漏点（${roundHalf(it.score / 2)}分·记错题）`),
+                  h('button', { type: 'button', disabled: gradingAi, className: `zw-btn ${sg?.selfRating === 'again' ? 'zw-btn-warn' : ''}`, onClick: () => setSubjectiveGrades((p) => ({ ...p, [it.id]: { selfRating: 'again', passed: false, earnedScore: 0, maxScore: it.score, reason: '主观题未掌握' } })) }, '自评：不会（记错题）'),
+                )
+              : null,
+          )
+        }),
+      )
+    }
+
     function ScheduleEditor({ profile, onSaved, onNotify }) {
       const [dayKey, setDayKey] = useState('1')
       const [busy, setBusy] = useState(false)
@@ -2546,6 +3350,7 @@ window.__ModuleLoader__.load({
             ['today', T('tabToday')],
             ['cards', `${T('tabCards')} (${data.reviewSummary?.dueToday ?? 0})`],
             ['mistakes', `${T('tabMistakes')} (${data.mistakesSummary?.pending ?? 0})`],
+            ['quiz', T('tabQuiz')],
             ['kb', T('tabKb')],
             ['plan', T('tabPlan')],
           ].map(([key, label]) =>
@@ -2639,6 +3444,15 @@ window.__ModuleLoader__.load({
           : null,
         tab === 'mistakes'
           ? h(MistakesTab, { courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: loadAfterMutation })
+          : null,
+        tab === 'quiz'
+          ? h(MockExamTab, {
+              courses: profile.courses,
+              quizWrongImportMode: data.preferences?.quizWrongImportMode || 'confirm',
+              refreshTick,
+              onNotify: flash,
+              onOverviewChanged: loadAfterMutation,
+            })
           : null,
         tab === 'kb'
           ? h(KnowledgeBaseTab, { courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: loadAfterMutation })
@@ -2743,7 +3557,7 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     null,
-                    h('strong', null, '模拟测验错题入库方式（v1.3 生效）'),
+                    h('strong', null, '模拟测验错题入库方式'),
                     h('div', { className: 'zw-sub' }, '可选择交卷判错后自动写入错题本，或在结算页勾选确认后批量入库'),
                   ),
                   h(

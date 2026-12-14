@@ -2,7 +2,7 @@
 
 - **项目代号**：`zikao-workbench`
 - **插件包名**：`@local/zikao-workbench`
-- **当前版本**：`v1.2.0`（在 v1.0.0 / v1.1.0 基础上新增助教风格切换、木桶原理最弱考点掌握度、原生语音朗读、DSH 输入框状态小胶囊；预留 v1.3.0 独立模拟测验模块）
+- **当前版本**：`v1.3.0`（在 v1.2.0 基础上新增独立「模拟测验」Tab：AI/本地双引擎组卷、沉浸式作答、确定性客观判分 + AI/自评主观批改、可配置错题入库、A4 仿真试卷打印导出与测验历史追踪）
 - **运行平台**：DeepSeek Harness（DSH / Cordis 插件体系，Node.js `>=20`，零外部 Python/Bash 运行时依赖）
 - **协同契约**：遵循同目录 `AGENTS.md`，开发拆解见 `TASKS.md`，独立审计输出至 `REVIEW.md`
 
@@ -433,7 +433,116 @@ zikao-workbench/
 
 ---
 
-## 10. v1.3.0 路线图预留（本阶段暂不实现）
+## 10. v1.3.0 增量规格（独立模拟测验模式 + 错题入库 + A4 仿真试卷打印）
 
-- **独立「模拟测验」Tab**：支持 AI 组卷（按科目 / 木桶短板考点 / 知识库文档）与本地快速抽考（零模型离线可用），客观题本地确定性判分，主观题支持 AI 按采分点批改（沿用当前助教风格）或对照自评。
-- **错题入库策略可配置**：复用 v1.2.0 预留的 `preferences.quizWrongImportMode`（`confirm` 结算页默认勾选确认批量入库 vs `auto` 交卷判错自动写入 `错题本.md`）。
+本节定义 `v1.3.0` 的独立模拟测验闭环。继续保持**零外部运行时依赖**、**跨进程文件锁安全边界**与**真实学习区零污染**。
+
+### 10.1 测验数据契约与历史记录（`.workbench/quiz-history.json`）
+
+- **单题标准结构（`QuizQuestion`）**：
+  ```json
+  {
+    "id": "q_1",
+    "type": "single",
+    "tag": "审美形态",
+    "score": 2,
+    "stem": "下列属于优美核心特征的是（　　）",
+    "options": ["A. 粗犷巨大", "B. 和谐静穆", "C. 尖锐冲突", "D. 痛感转化"],
+    "answer": "B",
+    "explanation": "优美以和谐、静穆、形式感强为核心特征。",
+    "sourceCardId": null
+  }
+  ```
+  - `type` 枚举：`'single'`（单选，默认 2 分）| `'multiple'`（多选，默认 3 分）| `'term'`（名词解释，默认 5 分）| `'short'`（简答，默认 10 分）。
+  - `sourceCardId`：当题目来自本地 `背诵卡.md` 抽考时携带原 `cardId`，用于交卷后可选联动 SM-2/FSRS 复习状态。
+
+- **测验历史存储（`.workbench/quiz-history.json`）**：
+  ```json
+  {
+    "schemaVersion": 1,
+    "sessions": [
+      {
+        "sessionId": "quiz_1734172000000_ab12",
+        "createdAt": "2026-12-14T16:55:00.000Z",
+        "date": "2026-12-14",
+        "courseCode": "00037",
+        "courseName": "美学",
+        "source": "ai_weakest",
+        "title": "美学 · 木桶短板专项模拟卷",
+        "totalQuestions": 5,
+        "earnedScore": 14,
+        "totalScore": 20,
+        "accuracyPct": 70,
+        "durationSec": 420,
+        "wrongCount": 2,
+        "importedMistakesCount": 2
+      }
+    ]
+  }
+  ```
+  - 仅保留最近 **30 条**记录（FIFO 截断），经由 `atomic-fs.js` 原子写入。
+
+### 10.2 双引擎组卷（`src/core/quiz-engine.js`）
+
+1. **AI 现场出卷（`source: "ai_course" | "ai_weakest" | "ai_kb" | "ai_exam_mimic"`）**：
+   - 支持按科目、按木桶最弱考点 Top 3（自动读取 `computeMasterySummary`）、按知识库指定文档（`docId`）出卷，或**仿照本地知识库中已上传的真题卷（`ai_exam_mimic` + `docId`）**分析其设问口吻、题型难度与干扰项套路，命制同风格同难度但全新题干与选项的仿真模拟卷（不照搬原题）；
+   - 预设题型配比 `preset`：
+     - `quick5`（快速 5 题：3 单选 + 1 多选 + 1 简答/名解，默认）；
+     - `objective5`（客观冲刺 5 题：3 单选 + 2 多选）；
+     - `full8`（全真小卷 8 题：4 单选 + 2 多选 + 1 名词解释 + 1 简答）。
+   - 调用 `invokeHostLlm` 并结合 `getQuizStyleInstruction(tutorStyle)`，严格校验返回的 JSON 题集结构（合法 `type`、非空 `stem`/`answer`、选择题至少 2 个选项）；若解析失败返回 `502 AI_PARSE_FAILED`，绝不伪造空题。
+2. **本地快速抽考（`source: "local_cards" | "local_mistakes"`，离线零模型耗时）**：
+   - `local_cards`：从目标科目（可选 `tag` 或优先木桶短板/到期卡）的 `背诵卡.md` 中抽取 `count`（3..15，默认 5）张卡，转为 `short` 题并携带 `sourceCardId`；
+   - `local_mistakes`：从目标科目待复盘/重做中 `错题本.md` 中抽取 `count` 道错题，还原完整 `originalQuestion`（若无则用 `topic`）组成重做卷。
+
+### 10.3 混合判分、主观批改与 SM-2/FSRS 联动
+
+- **客观题确定性自动判分（纯函数 `gradeObjectiveAnswer`）**：
+  - 提取选项字母 `A–F`、转大写、去重排序后精确比对（如 `"b, a"` 与 `"AB"` 判定一致）；
+  - 单选/多选完全匹配得满分，否则 `0` 分（标记 `passed: false`）。
+- **主观题双通道批改（不阻塞交卷）**：
+  - 交卷瞬间客观题立即出分；
+  - 主观题支持：
+    1. **自评模式**：展开标准采分点，用户选择「答对（满分）/ 部分漏点（半分，记错题）/ 不会（0 分，记错题）」；
+    2. **一键 AI 采分点批改**（`POST /api/zikao-workbench/quiz/grade-subjective`）：直连 DSH 模型并应用当前 `tutorStyle`，返回结构化 `{ passed, earnedScore, hitPoints[], missingPoints[], feedback, reason }`。
+- **本地抽卡测验联动 SM-2 / FSRS（默认开启，可取消勾选）**：
+  - 当题目携带 `sourceCardId` 且用户开启「同步更新背诵卡复习进度」时：
+    - 答对 → 按 `quality = 4`（良好）调用 `submitCardReview`；
+    - 部分漏点 → 按 `quality = 3`（困难）调用 `submitCardReview`；
+    - 不会 → 按 `quality = 1`（忘了）调用 `submitCardReview`。
+
+### 10.4 错题入库闭环（严格遵循 `preferences.quizWrongImportMode`）
+
+- 每道判错/未掌握题目自动拼装标准 8 列错题对象：
+  - `course`: `${courseCode} ${courseName}`
+  - `questionType`: 单选 / 多选 / 名词解释 / 简答
+  - `topic`: `${tag} · ${stem首行摘要}`
+  - `originalQuestion`: 完整题干 + 换行分隔的 `A/B/C/D` 选项
+  - `myAnswer`: 用户实际作答（未作答记「（未作答）」）
+  - `standardAnswer`: 标准答案 + 采分点解析摘要
+  - `reason`: AI 批改给出的失分原因或默认「模拟测验答错/漏采分点」（确认模式下允许用户入库前微调）
+- **双模式执行**：
+  - `confirm`（默认）：结算页默认勾选全部错题，用户可取消勾选粗心题后点击「批量写入错题本」调用 `POST /api/zikao-workbench/quiz/import-mistakes`；
+  - `auto`：交卷（或主观题批改/自评定稿）后自动调用批量入库，遇到重复错题（`409`）自动计数跳过不中断整批写入，结算页明确展示「已自动入库 X 道，重复跳过 Y 道」。
+
+### 10.5 A4 标准自考试卷打印导出（`renderPrintableQuizHtml`）
+
+参考高等教育自学考试 A4 纵向试卷排版规范，新增纯函数 `renderPrintableQuizHtml({ profileTitle, paper, answersMap, resultsMap, mode })`：
+- **A4 纵向打印样式**：`@page { size: A4 portrait; margin: 20mm 18mm 20mm 26mm; }`，左侧预留装订/密封线区域（竖向虚线 +「密 封 线 内 不 要 答 题」提示）；
+- **标准卷头**：主标题（宋体加粗居中）+ 副标题（课程名与卷别）+ 考生信息栏（姓名/日期/用时）+ 动态大题得分汇总表（按本卷实际包含题型自动生成列与总分）；
+- **规范正文排版**：按「一、单项选择题」「二、多项选择题」「三、名词解释题」「四、简答题」分节并标明每大题题数与分值；选择题短选项双栏/单行，长选项分行；每题 `break-inside: avoid` 防跨页拦腰截断；
+- **双模式导出**：
+  - `mode = "paper"`（**空白试卷版**）：隐藏答案与解析，名词解释预留 4 行答题横线、简答题预留 6 行答题横线，浏览器 `Cmd/Ctrl+P` 即可打印手写；
+  - `mode = "answer"`（**答案与解析版**）：卷尾强制分页（`page-break-before: always`）输出「参考答案及评分参考」，标注每题标准答案、采分点解析及本次作答对错。
+- 所有动态文本严格经由 HTML 实体转义，零 XSS 风险。
+
+### 10.6 v1.3.0 新增 HTTP API（`BASE = /api/zikao-workbench`）
+
+| 方法与路径 | 用途 | 核心请求 / 响应 |
+|---|---|---|
+| `POST /quiz/generate` | 生成模拟测验试卷 | `{ source, courseCode, preset?, count?, tag?, docId? }` → 返回 `{ paper, model? }` |
+| `POST /quiz/grade-subjective` | AI 按采分点批改主观题 | `{ courseCode, items: [{ id, type, stem, standardAnswer, maxScore, userAnswer }] }` → 返回逐题批改结果 |
+| `POST /quiz/complete` | 结算测验、存历史、可选记专注与联动卡片 | `{ paper, answers, subjectiveGrades?, durationSec, recordFocus?, syncCards? }` → 返回 `{ session, gradedItems, wrongItems, autoImported? }` |
+| `POST /quiz/import-mistakes` | 批量将选中的测验错题写入 `错题本.md` | `{ courseCode, items: [...] }` → 返回 `{ addedCount, skippedCount, failedCount }` |
+| `GET /quiz/history` | 查询最近 30 场测验历史 | 返回 `{ items: [...] }` |
+| `POST /quiz/export` | 渲染 A4 仿真试卷可打印 HTML | `{ paper, answers?, gradedItems?, mode: "paper"|"answer" }` → 返回 `text/html` |

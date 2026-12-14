@@ -323,6 +323,115 @@ export async function createMistake(root, profile, input) {
   }
 }
 
+/**
+ * 在单一跨进程写锁内完成读取、业务去重与批量安全追加（解决 P1-02 / P1-03）。
+ */
+export async function batchCreateMistakesDedup(root, profile, payloads) {
+  if (!Array.isArray(payloads) || payloads.length === 0 || payloads.length > 30) {
+    throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..30 道错题数组', 400)
+  }
+
+  const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ')
+  const validated = []
+  const failedItems = []
+
+  for (let i = 0; i < payloads.length; i += 1) {
+    const input = payloads[i]
+    try {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new WorkbenchError('INVALID_INPUT', '错题参数必须为对象', 400)
+      }
+      const date = input.date === undefined ? formatLocalDate() : assertStrictDate(input.date, 'date')
+      const course = assertOptionalString(input.course, 'course', 200)
+      const questionType = assertOptionalString(input.questionType, 'questionType', 100) || '自测'
+      const topic = assertOptionalString(input.topic, 'topic', 1000).replace(/\r?\n/g, ' ')
+      const originalQuestion = assertOptionalString(input.originalQuestion, 'originalQuestion', 4000)
+      const myAnswer = assertOptionalString(input.myAnswer, 'myAnswer', 4000) || '未作答'
+      const standardAnswer = assertOptionalString(input.standardAnswer, 'standardAnswer', 4000)
+      const reason = assertOptionalString(input.reason, 'reason', 1000) || '待复盘'
+      const sourceMistakeId = typeof input.sourceMistakeId === 'string' ? input.sourceMistakeId.trim() : ''
+
+      if (!course) throw new WorkbenchError('INVALID_INPUT', '课程不能为空', 400)
+      if (!topic) throw new WorkbenchError('INVALID_INPUT', '题目/考点不能为空', 400)
+      if (!standardAnswer) throw new WorkbenchError('INVALID_INPUT', '正确答案/采分点不能为空', 400)
+
+      validated.push({
+        index: i,
+        date,
+        course,
+        questionType,
+        topic,
+        originalQuestion,
+        myAnswer,
+        standardAnswer,
+        reason,
+        sourceMistakeId,
+        dedupKey: `${norm(course)}|${norm(topic)}|${norm(originalQuestion)}`,
+        row: `| ${date} | ${escapeTableCell(course)} | ${escapeTableCell(questionType)} | ${formatTopicCell(topic, originalQuestion)} | ${escapeTableCell(myAnswer)} | ${escapeTableCell(standardAnswer)} | ${escapeTableCell(reason)} | 1 |\n`,
+      })
+    } catch (err) {
+      failedItems.push({ index: i, message: err instanceof Error ? err.message : '输入无效' })
+    }
+  }
+
+  if (validated.length === 0) {
+    return { addedCount: 0, skippedCount: 0, failedCount: failedItems.length, failedItems }
+  }
+
+  const relFile = profile.paths?.mistakesFile || '03-真题与错题/错题本.md'
+  const filePath = assertSafeMarkdownTarget(root, relFile, '错题本文件')
+  const metaPath = resolveSafePath(root, MISTAKES_META_REL_PATH)
+  const metaData = await readJsonIfExists(metaPath)
+  const metaItems = metaData && typeof metaData === 'object' && metaData.items && typeof metaData.items === 'object' ? metaData.items : {}
+
+  let addedCount = 0
+  let skippedCount = 0
+
+  await updateFileAtomic(filePath, (raw) => {
+    const base = raw === null ? DEFAULT_MISTAKES_HEADER : raw
+    const existing = parseMistakesMarkdown(base)
+    const activeIds = new Set()
+    const activeKeys = new Set()
+    for (const m of existing) {
+      const overlay = Object.hasOwn(metaItems, m.mistakeId) ? metaItems[m.mistakeId] : null
+      const status = overlay?.status || 'pending'
+      if (status === 'mastered') continue
+      activeIds.add(m.mistakeId)
+      activeKeys.add(`${norm(m.course)}|${norm(m.topic)}|${norm(m.originalQuestion)}`)
+    }
+
+    const rowsToAppend = []
+    for (const item of validated) {
+      if ((item.sourceMistakeId && activeIds.has(item.sourceMistakeId)) || activeKeys.has(item.dedupKey)) {
+        skippedCount += 1
+        continue
+      }
+      activeKeys.add(item.dedupKey)
+      if (item.sourceMistakeId) activeIds.add(item.sourceMistakeId)
+      rowsToAppend.push(item.row)
+      addedCount += 1
+    }
+
+    if (rowsToAppend.length === 0) return base
+    const joined = rowsToAppend.join('')
+    if (raw === null) {
+      return `${DEFAULT_MISTAKES_HEADER}${joined}`
+    }
+    const prefix = base.endsWith('\n') ? '' : '\n'
+    if (endsWithValidTableRow(base)) {
+      return `${base}${prefix}${joined}`
+    }
+    return `${base}${prefix}\n${TABLE_HEADER_BLOCK}${joined}`
+  })
+
+  return {
+    addedCount,
+    skippedCount,
+    failedCount: failedItems.length,
+    failedItems,
+  }
+}
+
 export async function updateMistakeStatus(root, profile, mistakeId, status, incrementReview = false) {
   if (typeof mistakeId !== 'string' || !MISTAKE_ID_RE.test(mistakeId)) {
     throw new WorkbenchError('INVALID_INPUT', 'mistakeId 格式无效', 400)

@@ -1,13 +1,32 @@
 import { inspectLlmService, invokeHostLlm, invokeHostVisionLlm } from '../core/ai-runner.js'
+import { withFileLock } from '../core/atomic-fs.js'
 import { batchCreateCards, createCard, getDueCards, loadAllCards, parseCardsMarkdown, submitCardReview } from '../core/cards-store.js'
 import { deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../core/kb-store.js'
 import { computeMasterySummary } from '../core/mastery.js'
-import { convertMistakeToCard, createMistake, loadMistakes, renderPrintableMistakesHtml, updateMistakeStatus } from '../core/mistakes-store.js'
+import { batchCreateMistakesDedup, convertMistakeToCard, createMistake, loadMistakes, renderPrintableMistakesHtml, updateMistakeStatus } from '../core/mistakes-store.js'
 import { initProfile, readProfile, updateDeadlines, updateReviewEngine, updateWeeklySchedule } from '../core/profile-store.js'
 import { buildAssistantPrompt, getQuizStyleInstruction, getTutorStyleInstruction, resolveTutorStyle } from '../core/prompt-builder.js'
+import {
+  appendQuizHistory,
+  buildAiQuizPrompts,
+  buildMistakePayloadFromQuizItem,
+  buildSubjectiveGradePrompt,
+  DEFAULT_QUESTION_SCORE,
+  generateLocalQuiz,
+  gradeObjectiveAnswer,
+  parseAiQuizJson,
+  parseSubjectiveGradeJson,
+  QUESTION_TYPES,
+  QUIZ_HISTORY_REL_PATH,
+  QUIZ_SOURCES,
+  readQuizHistory,
+  renderPrintableQuizHtml,
+  roundHalfScore,
+  updateQuizSessionImportedCount,
+} from '../core/quiz-engine.js'
 import { assertStrictDate, computeTodaySummary, formatLocalDate } from '../core/schedule.js'
 import { getPreferences, readState, recordFocusSession, setOvertimeMode, toggleBlockCheckin, updatePreferences } from '../core/state-store.js'
-import { WorkbenchError } from '../core/workspace.js'
+import { resolveSafePath, WorkbenchError } from '../core/workspace.js'
 
 export const API_BASE = '/api/zikao-workbench'
 const MAX_BODY_BYTES = 1024 * 1024 // 1 MB 请求体上限（解决 P1-15）
@@ -789,6 +808,490 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         }
 
         throw new WorkbenchError('INVALID_ACTION', `不支持的知识库 AI 动作: ${action}`, 400)
+      },
+    },
+    {
+      path: `${API_BASE}/quiz/generate`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const source = typeof body.source === 'string' ? body.source.trim() : ''
+        if (!QUIZ_SOURCES.has(source)) {
+          throw new WorkbenchError('INVALID_INPUT', `不支持的组卷来源: ${source}`, 400)
+        }
+        const courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
+        const course = (profile.courses || []).find((c) => c.code === courseCode)
+        if (!course) {
+          throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目: ${courseCode}`, 404)
+        }
+        const todayStr = parseOptionalDate(body.date)
+
+        if (source === 'local_cards' || source === 'local_mistakes') {
+          const count = body.count === undefined ? 5 : body.count
+          if (typeof count !== 'number' || !Number.isInteger(count) || count < 3 || count > 15) {
+            throw new WorkbenchError('INVALID_INPUT', '本地抽考题数必须为 3..15 的整数', 400)
+          }
+          const tag = typeof body.tag === 'string' ? body.tag.trim() : ''
+          const [cardBundle, mistakeBundle] = await Promise.all([
+            loadAllCards(root, profile, todayStr),
+            loadMistakes(root, profile),
+          ])
+          const paper = generateLocalQuiz({
+            source,
+            course,
+            cards: cardBundle.cards,
+            mistakes: mistakeBundle.allItems,
+            count,
+            tag,
+            todayStr,
+          })
+          return ok({ paper })
+        }
+
+        const state = await readState(root)
+        const tutorStyle = body.tutorStyle !== undefined
+          ? resolveTutorStyle(body.tutorStyle, { strict: true })
+          : getPreferences(state).tutorStyle
+        const preset = typeof body.preset === 'string' ? body.preset.trim() : 'quick5'
+
+        let kbDoc = null
+        if (source === 'ai_kb' || source === 'ai_exam_mimic') {
+          kbDoc = await readKbDoc(root, profile, body.docId)
+          if (kbDoc.courseCode && kbDoc.courseCode !== course.code) {
+            throw new WorkbenchError('COURSE_DOC_MISMATCH', `所选知识库文档属于科目 ${kbDoc.courseCode}，与当前科目 ${course.code} 不匹配`, 400)
+          }
+          if (source === 'ai_exam_mimic' && kbDoc.docType !== 'exam') {
+            throw new WorkbenchError('INVALID_EXAM_DOC', `所选资料《${kbDoc.title}》当前分类不是「真题 / 习题」，请先在本地知识库将其类型修改为「真题 / 习题」`, 400)
+          }
+        }
+
+        const cardBundle = await loadAllCards(root, profile, todayStr)
+        const courseCards = cardBundle.cards.filter((c) => c.courseCode === course.code)
+        let weakestTopics = []
+        let sampleCards = courseCards
+        if (source === 'ai_weakest') {
+          const mastery = computeMasterySummary(profile, courseCards, todayStr, { topN: 3 })
+          weakestTopics = mastery.weakestTopics
+          const weakTags = new Set(weakestTopics.map((t) => t.tag))
+          if (weakTags.size > 0) {
+            sampleCards = courseCards.filter((c) => weakTags.has(c.tag))
+          }
+        }
+
+        const built = buildAiQuizPrompts({
+          source,
+          course,
+          preset,
+          tutorStyle,
+          weakestTopics,
+          kbDoc,
+          sampleCards,
+        })
+
+        const llmRes = await invokeHostLlm(ctx, {
+          systemPrompt: built.systemPrompt,
+          userPrompt: built.userPrompt,
+          maxTokens: 3500,
+        })
+        const items = parseAiQuizJson(llmRes.text, { defaultTag: kbDoc?.title || course.name, preset: built.preset })
+        const paper = {
+          paperId: `paper_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          title: built.title,
+          source,
+          courseCode: course.code,
+          courseName: course.name,
+          createdAt: new Date().toISOString(),
+          totalScore: roundHalfScore(items.reduce((sum, it) => sum + it.score, 0)),
+          items,
+        }
+        return ok({ paper, model: llmRes.model, tutorStyle })
+      },
+    },
+    {
+      path: `${API_BASE}/quiz/grade-subjective`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
+        const course = (profile.courses || []).find((c) => c.code === courseCode)
+        if (!course) {
+          throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目: ${courseCode}`, 404)
+        }
+        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 20) {
+          throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..20 道主观题数组', 400)
+        }
+        const seenIds = new Set()
+        const items = body.items.map((it) => {
+          if (!it || typeof it !== 'object' || typeof it.id !== 'string' || !it.id.trim()) {
+            throw new WorkbenchError('INVALID_INPUT', '每道主观题必须包含合法 id', 400)
+          }
+          const id = it.id.trim()
+          if (seenIds.has(id)) {
+            throw new WorkbenchError('INVALID_INPUT', `主观题 id 重复: ${id}`, 400)
+          }
+          seenIds.add(id)
+          if (it.type !== undefined && it.type !== 'term' && it.type !== 'short') {
+            throw new WorkbenchError('INVALID_INPUT', `主观题 type 必须为 term 或 short: ${id}`, 400)
+          }
+          if (typeof it.maxScore !== 'number' || !Number.isFinite(it.maxScore) || it.maxScore <= 0 || it.maxScore > 50) {
+            throw new WorkbenchError('INVALID_INPUT', `题目 ${id} 的 maxScore 必须为 0..50 的有限正数`, 400)
+          }
+          return {
+            id,
+            type: it.type || 'short',
+            stem: String(it.stem || '').slice(0, 3000),
+            standardAnswer: String(it.standardAnswer || '').slice(0, 3000),
+            userAnswer: String(it.userAnswer || '').slice(0, 4000),
+            maxScore: roundHalfScore(it.maxScore),
+          }
+        })
+        const state = await readState(root)
+        const tutorStyle = body.tutorStyle !== undefined
+          ? resolveTutorStyle(body.tutorStyle, { strict: true })
+          : getPreferences(state).tutorStyle
+
+        const built = buildSubjectiveGradePrompt({ course, items, tutorStyle })
+        const llmRes = await invokeHostLlm(ctx, {
+          systemPrompt: built.systemPrompt,
+          userPrompt: built.userPrompt,
+          maxTokens: 2500,
+        })
+        const grades = parseSubjectiveGradeJson(llmRes.text, items)
+        return ok({ grades, model: llmRes.model, tutorStyle })
+      },
+    },
+    {
+      path: `${API_BASE}/quiz/complete`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const todayStr = parseOptionalDate(body.date)
+        const paper = body.paper
+        if (!paper || typeof paper !== 'object' || Array.isArray(paper) || !Array.isArray(paper.items) || paper.items.length === 0 || paper.items.length > 30) {
+          throw new WorkbenchError('INVALID_INPUT', 'paper.items 必须为 1..30 题的有效数组', 400)
+        }
+        const course = (profile.courses || []).find((c) => c.code === paper.courseCode)
+        if (!course) {
+          throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目: ${paper.courseCode}`, 404)
+        }
+        if (body.answers !== undefined && (!body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers))) {
+          throw new WorkbenchError('INVALID_INPUT', 'answers 必须为对象', 400)
+        }
+        if (body.subjectiveGrades !== undefined && (!body.subjectiveGrades || typeof body.subjectiveGrades !== 'object' || Array.isArray(body.subjectiveGrades))) {
+          throw new WorkbenchError('INVALID_INPUT', 'subjectiveGrades 必须为对象', 400)
+        }
+        if (body.recordFocus !== undefined && typeof body.recordFocus !== 'boolean') {
+          throw new WorkbenchError('INVALID_INPUT', 'recordFocus 必须为布尔值', 400)
+        }
+        if (body.syncCards !== undefined && typeof body.syncCards !== 'boolean') {
+          throw new WorkbenchError('INVALID_INPUT', 'syncCards 必须为布尔值', 400)
+        }
+        if (body.durationSec !== undefined && (typeof body.durationSec !== 'number' || !Number.isInteger(body.durationSec) || body.durationSec < 0 || body.durationSec > 36000)) {
+          throw new WorkbenchError('INVALID_INPUT', 'durationSec 必须为 0..36000 的整数', 400)
+        }
+
+        const attemptIdRaw = typeof body.attemptId === 'string' && body.attemptId.trim()
+          ? body.attemptId.trim()
+          : (typeof paper.paperId === 'string' && paper.paperId.trim() ? paper.paperId.trim() : '')
+        if (!attemptIdRaw || attemptIdRaw.length > 100) {
+          throw new WorkbenchError('INVALID_INPUT', '缺少合法的 attemptId 或 paper.paperId（用于交卷幂等保护）', 400)
+        }
+
+        const answers = body.answers || {}
+        const subjectiveGrades = body.subjectiveGrades || {}
+        const durationSec = body.durationSec ?? 0
+        const recordFocus = body.recordFocus === true
+        const syncCards = body.syncCards === true
+
+        // 1. 写入前全量预校验（解决 P0-01、P0-02、P1-06）
+        const seenItemIds = new Set()
+        const seenCardIds = new Set()
+        const preGraded = []
+        let earnedScore = 0
+        let totalScore = 0
+
+        for (let idx = 0; idx < paper.items.length; idx += 1) {
+          const item = paper.items[idx]
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new WorkbenchError('INVALID_INPUT', `第 ${idx + 1} 题对象无效`, 400)
+          }
+          if (typeof item.id !== 'string' || !item.id.trim()) {
+            throw new WorkbenchError('INVALID_INPUT', `第 ${idx + 1} 题缺少合法 id`, 400)
+          }
+          const itemId = item.id.trim()
+          if (seenItemIds.has(itemId)) {
+            throw new WorkbenchError('INVALID_INPUT', `试卷存在重复题目 id: ${itemId}`, 400)
+          }
+          seenItemIds.add(itemId)
+          if (!QUESTION_TYPES.has(item.type)) {
+            throw new WorkbenchError('INVALID_INPUT', `题目 ${itemId} 包含不支持的题型: ${String(item.type)}`, 400)
+          }
+          const maxScore = item.score === undefined ? DEFAULT_QUESTION_SCORE[item.type] : Number(item.score)
+          if (!Number.isFinite(maxScore) || maxScore <= 0 || maxScore > 50) {
+            throw new WorkbenchError('INVALID_INPUT', `题目 ${itemId} 分值无效`, 400)
+          }
+          const cleanMax = roundHalfScore(maxScore)
+          totalScore = roundHalfScore(totalScore + cleanMax)
+
+          if (item.sourceCardId !== undefined && item.sourceCardId !== null && item.sourceCardId !== '') {
+            if (paper.source !== 'local_cards') {
+              throw new WorkbenchError('INVALID_INPUT', '仅 local_cards 本地抽考卷允许携带 sourceCardId 联动卡片', 400)
+            }
+            if (typeof item.sourceCardId !== 'string' || !/^[a-f0-9]{16}$/.test(item.sourceCardId)) {
+              throw new WorkbenchError('INVALID_INPUT', `题目 ${itemId} 的 sourceCardId 格式无效`, 400)
+            }
+            if (seenCardIds.has(item.sourceCardId)) {
+              throw new WorkbenchError('INVALID_INPUT', `试卷中存在重复的 sourceCardId: ${item.sourceCardId}`, 400)
+            }
+            seenCardIds.add(item.sourceCardId)
+          }
+
+          const rawAns = Object.hasOwn(answers, itemId) ? answers[itemId] : ''
+          if (item.type === 'single' || item.type === 'multiple') {
+            const objRes = gradeObjectiveAnswer(item.type, rawAns, item.answer, cleanMax)
+            earnedScore = roundHalfScore(earnedScore + objRes.earnedScore)
+            preGraded.push({
+              item,
+              graded: {
+                id: itemId,
+                type: item.type,
+                tag: item.tag || '模拟测验',
+                passed: objRes.passed,
+                earnedScore: objRes.earnedScore,
+                maxScore: cleanMax,
+                userAnswer: objRes.normUser || '（未作答）',
+                standardAnswer: objRes.normStd,
+                pendingGrade: false,
+                feedback: objRes.passed ? '作答正确' : `正确答案：${objRes.normStd}`,
+                reason: objRes.passed ? '' : '客观题选错或漏选',
+              },
+              syncQuality: objRes.passed ? 4 : 1,
+            })
+          } else {
+            const userAnswerStr = typeof rawAns === 'string' ? rawAns.trim() : ''
+            const sg = Object.hasOwn(subjectiveGrades, itemId) ? subjectiveGrades[itemId] : null
+            if (!sg || typeof sg !== 'object' || Array.isArray(sg)) {
+              throw new WorkbenchError('INCOMPLETE_GRADING', `主观题 ${itemId} 尚未完成自评或 AI 批改，暂不能正式结算`, 400)
+            }
+            let subEarned = 0
+            let subPassed = false
+            let subQuality = 1
+            if (sg.selfRating === 'good') {
+              subEarned = cleanMax
+              subPassed = true
+              subQuality = 4
+            } else if (sg.selfRating === 'partial') {
+              subEarned = roundHalfScore(cleanMax / 2)
+              subPassed = false
+              subQuality = 3
+            } else if (sg.selfRating === 'again') {
+              subEarned = 0
+              subPassed = false
+              subQuality = 1
+            } else {
+              if (typeof sg.passed !== 'boolean' || typeof sg.earnedScore !== 'number' || !Number.isFinite(sg.earnedScore)) {
+                throw new WorkbenchError('INVALID_INPUT', `主观题 ${itemId} 的批改成绩无效（需要 selfRating 或严格的 passed + earnedScore）`, 400)
+              }
+              subEarned = roundHalfScore(Math.max(0, Math.min(cleanMax, sg.earnedScore)))
+              subPassed = subEarned >= roundHalfScore(cleanMax * 0.6)
+              subQuality = subPassed ? 4 : (subEarned > 0 ? 3 : 1)
+            }
+            earnedScore = roundHalfScore(earnedScore + subEarned)
+            preGraded.push({
+              item,
+              graded: {
+                id: itemId,
+                type: item.type,
+                tag: item.tag || '模拟测验',
+                passed: subPassed,
+                earnedScore: subEarned,
+                maxScore: cleanMax,
+                userAnswer: userAnswerStr || '（未作答）',
+                standardAnswer: item.answer,
+                pendingGrade: false,
+                hitPoints: Array.isArray(sg.hitPoints) ? sg.hitPoints : [],
+                missingPoints: Array.isArray(sg.missingPoints) ? sg.missingPoints : [],
+                feedback: typeof sg.feedback === 'string' ? sg.feedback : '',
+                reason: typeof sg.reason === 'string' && sg.reason.trim() ? sg.reason.trim() : (subPassed ? '' : '主观题漏答核心采分点'),
+              },
+              syncQuality: subQuality,
+            })
+          }
+        }
+
+        // 校验全部 sourceCardId 均属于当前科目（解决 P0-02）
+        if (syncCards && seenCardIds.size > 0) {
+          const cardBundle = await loadAllCards(root, profile, todayStr)
+          const courseCardSet = new Set(cardBundle.cards.filter((c) => c.courseCode === course.code).map((c) => c.cardId))
+          for (const cid of seenCardIds) {
+            if (!courseCardSet.has(cid)) {
+              throw new WorkbenchError('CARD_COURSE_MISMATCH', `背诵卡 ${cid} 不属于当前科目 ${course.code}，已拒绝同步`, 400)
+            }
+          }
+        }
+
+        // 2. 在独立跨进程互斥锁内执行幂等检查与全部副作用（解决 P0-01，且不与 quiz-history.json 原子写锁重入死锁）
+        const historyLockPath = resolveSafePath(root, '.workbench/quiz-complete.lock')
+        const completeResult = await withFileLock(historyLockPath, async () => {
+          const hist = await readQuizHistory(root)
+          if (Object.hasOwn(hist.attempts, attemptIdRaw)) {
+            return { ...hist.attempts[attemptIdRaw], idempotent: true }
+          }
+
+          const gradedItems = preGraded.map((e) => e.graded)
+          const wrongItems = preGraded
+            .filter((e) => !e.graded.passed)
+            .map((e) => ({
+              id: e.graded.id,
+              mistakePayload: buildMistakePayloadFromQuizItem(course, e.item, e.graded, todayStr),
+            }))
+
+          const warnings = []
+          let syncedCardsCount = 0
+          if (syncCards && paper.source === 'local_cards') {
+            for (const e of preGraded) {
+              if (!e.item.sourceCardId) continue
+              try {
+                await submitCardReview(root, profile, e.item.sourceCardId, e.syncQuality, todayStr)
+                syncedCardsCount += 1
+              } catch (err) {
+                warnings.push(`背诵卡 ${e.item.sourceCardId} 进度同步失败：${err.message}`)
+              }
+            }
+          }
+
+          const state = await readState(root)
+          const prefs = getPreferences(state)
+          let autoImported = null
+          if (prefs.quizWrongImportMode === 'auto' && wrongItems.length > 0) {
+            autoImported = await batchCreateMistakesDedup(
+              root,
+              profile,
+              wrongItems.map((wi) => wi.mistakePayload),
+            )
+          }
+
+          let focusRecorded = false
+          if (recordFocus && durationSec >= 60) {
+            try {
+              await recordFocusSession(root, todayStr, {
+                courseCode: course.code,
+                mode: 'stopwatch',
+                minutes: Math.min(600, Math.max(1, Math.round(durationSec / 60))),
+                note: String(paper.title || '模拟测验').slice(0, 200),
+              })
+              focusRecorded = true
+            } catch (err) {
+              warnings.push(`专注时长记录失败：${err.message}`)
+            }
+          }
+
+          const session = {
+            sessionId: `quiz_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            attemptId: attemptIdRaw,
+            createdAt: new Date().toISOString(),
+            date: todayStr,
+            courseCode: course.code,
+            courseName: course.name,
+            source: String(paper.source || 'ai_course'),
+            title: String(paper.title || `${course.name} · 模拟测验`).slice(0, 120),
+            totalQuestions: paper.items.length,
+            earnedScore,
+            totalScore,
+            accuracyPct: totalScore > 0 ? Math.round((earnedScore / totalScore) * 100) : 0,
+            durationSec,
+            wrongCount: wrongItems.length,
+            importedMistakesCount: autoImported ? autoImported.addedCount : 0,
+          }
+
+          const payload = {
+            session,
+            gradedItems,
+            wrongItems,
+            syncedCardsCount,
+            focusRecorded,
+            autoImported,
+            warnings,
+            quizWrongImportMode: prefs.quizWrongImportMode,
+            idempotent: false,
+          }
+
+          await appendQuizHistory(root, session, { attemptId: attemptIdRaw, result: payload })
+          return payload
+        })
+
+        return ok(completeResult, completeResult.idempotent ? 200 : 201)
+      },
+    },
+    {
+      path: `${API_BASE}/quiz/import-mistakes`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 30) {
+          throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..30 道错题数组', 400)
+        }
+        const result = await batchCreateMistakesDedup(root, profile, body.items)
+        if (typeof body.sessionId === 'string' && body.sessionId.trim() && result.addedCount > 0) {
+          await updateQuizSessionImportedCount(root, body.sessionId.trim(), result.addedCount)
+        }
+        return ok(result, 201)
+      },
+    },
+    {
+      path: `${API_BASE}/quiz/history`,
+      methods: ['GET'],
+      handler: async () => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const hist = await readQuizHistory(root)
+        return ok({ items: hist.sessions })
+      },
+    },
+    {
+      path: `${API_BASE}/quiz/export`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const mode = body.mode === 'answer' ? 'answer' : 'paper'
+        const gradedMap = {}
+        if (Array.isArray(body.gradedItems)) {
+          for (const g of body.gradedItems) {
+            if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !g.id.trim()) {
+              throw new WorkbenchError('INVALID_INPUT', 'gradedItems 每项必须包含合法 id', 400)
+            }
+            if (typeof g.passed !== 'boolean' || typeof g.earnedScore !== 'number' || !Number.isFinite(g.earnedScore) || typeof g.maxScore !== 'number' || !Number.isFinite(g.maxScore)) {
+              throw new WorkbenchError('INVALID_INPUT', `gradedItems[${g.id}] 分数或 passed 字段无效`, 400)
+            }
+            gradedMap[g.id] = {
+              id: g.id,
+              passed: g.passed,
+              earnedScore: roundHalfScore(Math.max(0, Math.min(50, g.earnedScore))),
+              maxScore: roundHalfScore(Math.max(0.5, Math.min(50, g.maxScore))),
+            }
+          }
+        }
+        const html = renderPrintableQuizHtml({
+          profileTitle: profile.title,
+          paper: body.paper,
+          answers: body.answers || {},
+          gradedMap,
+          mode,
+        })
+        return new Response(html, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
       },
     },
   ]
