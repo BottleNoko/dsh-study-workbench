@@ -751,3 +751,111 @@ zikao-workbench/
 | `POST /tts/speak` | 代理外置本地/云端 OpenAI 兼容 TTS 合成语音 | `{ text, speed?, overrideConfig? }` → 返回 `audio/mpeg`（或对应 `audio/*`）二进制流 |
 | `PUT /preferences`（扩展） | 新增 `ttsConfig` 配置项（含 `clearApiKey`） | 返回脱敏后的 `preferences`（含 `ttsConfig.hasApiKey`） |
 | `POST /quiz/generate`（扩展） | 支持 `preset: 'full20' \| 'exam28'` 两阶段分批生成 | 返回完整 20/28 题 `paper`（含 `durationMinutes`） |
+
+---
+
+## 14. v2.0.0 规格：「🎓 课程精讲」考纲分级交互式微课学习舱
+
+> 版本目标：`v2.0.0` 补齐整个学习闭环最前端的「学懂新课与深度理解」环节（产品交互启发自 MIT 开源项目 `Kaiji-Z/LookatStudy`，需在 `README.md` 底部增设「致谢 / Inspiration」栏目）。
+> 核心特色：**紧贴考纲分级权重（精讲 vs 略讲）**、**微步闯关精讲**、**随堂小测 / 费曼复述点评**、**上下文追问**、**语音边听边学**与**学完一键拆卡/记错题闭环**。
+
+### 14.1 跨考试通用的考纲分级权重模型（`depthTier`）
+
+后端自动检索当前科目在本地知识库（`06-资料/`）中 `docType === 'syllabus'` 的考纲文档（也允许用户显式指定 `syllabusDocId`），将不同考试大纲的能力层次统一映射为 3 级讲解深度：
+
+| `depthTier` | 展示徽章 | 自考对应 | 考研对应 | 考公对应 | 法考/职业资格对应 | 微课生成与篇幅策略 |
+|---|---|---|---|---|---|---|
+| `core` | `🔥 核心精讲` | 综合应用 / 简单应用 | 掌握 | 核心母题 / 综合申发 | 核心必考 / 案例综合 | **深度精讲**：生活类比 + 完整采分点 + 易混概念对比表（`contrastTable`）+ 随堂检验题 + 费曼提示 |
+| `understand` | `📘 理解辨析` | 领会 | 理解 | 逻辑与方法应用 | 法理理解 / 体系辨析 | **适中讲解**：直觉解释 + 核心辨析要点 + 随堂检验题 |
+| `skim` | `⚡ 知会略讲` | 识记（次要）/ 了解 | 了解 | 常识应知应会 | 熟悉 / 了解型考点 | **一分钟速览**：严格精简（2~3 句定位 + 1~2 个选择关键词），**不展开长篇大论**，不强制复杂对比表 |
+
+- 若当前科目尚无 `syllabus` 分类文档，模型依据通用考频与题型规律自动推断 `depthTier` 与 `syllabusLevel`，前端展示轻量提示引导用户上传考纲以获得更精准的精讲/略讲权重。
+
+### 14.2 微课数据契约与本地存储（`src/core/lessons-store.js`）
+
+- **存储路径**：`<root>/.workbench/lessons/<lessonId>.json`（每个微课独立原子文件，`lessonId` 严格校验 `^[a-zA-Z0-9_-]{4,64}$`，禁止路径穿越与符号链接；删除与保存共享同路径文件锁）。
+- **标准微课 Schema（`schemaVersion: 1`）**：
+  ```json
+  {
+    "schemaVersion": 1,
+    "lessonId": "ls_00037_a1b2c3",
+    "title": "美学第三章：审美形态（优美与崇高）",
+    "courseCode": "00037",
+    "courseName": "美学",
+    "sourceType": "kb_doc | topic | weakest",
+    "sourceDocId": "可选，来源讲义 docId",
+    "syllabusDocId": "可选，命中的考纲 docId",
+    "syllabusAware": true,
+    "overviewMap": "本课整体知识脉络（纯文本缩进树或 Mermaid 文本概要）",
+    "units": [
+      {
+        "unitId": "u_1",
+        "title": "优美的本质与审美特征",
+        "depthTier": "core | understand | skim",
+        "syllabusLevel": "领会 / 掌握 / 了解",
+        "intuition": "大白话生活类比（先秒懂）",
+        "examPoints": ["教材标准采分点 1", "教材标准采分点 2"],
+        "contrastTable": [
+          { "dimension": "情感体验", "left": "优美：和谐静穆的单纯快感", "right": "崇高：由痛感转化而来的壮美快感" }
+        ],
+        "checkQuestion": {
+          "type": "single | short",
+          "stem": "随堂检验题干",
+          "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+          "answer": "A",
+          "explanation": "解析"
+        },
+        "feynmanPrompt": "用 1~2 句自己的话解释：为什么优美给人静穆和谐感？",
+        "completed": false,
+        "feynmanFeedback": "",
+        "qaHistory": [
+          { "role": "user", "text": "能换个日常例子吗？", "createdAt": "ISO8601" },
+          { "role": "assistant", "text": "...", "createdAt": "ISO8601" }
+        ]
+      }
+    ],
+    "createdAt": "ISO8601",
+    "updatedAt": "ISO8601"
+  }
+  ```
+- **边界与安全约束**：
+  - 每套微课包含 `1..8` 个微步小节（`units`），`title` / `courseCode` / `syllabusLevel` 为单行字符串（禁换行及控制字符）；
+  - `qaHistory` 单节上限保留最近 `20` 条对话，防止文件无限膨胀；
+  - 读取与列表保留原 `updatedAt` 且校验文件名与内部 `lessonId` 一致；
+  - 提示词构造对来自知识库文档、考纲文档与用户追问的不可信文本使用随机 nonce 分隔符隔离防提示词注入。
+
+### 14.3 核心交互能力
+
+1. **生成考纲感知微课（`POST /lessons/generate`）**：
+   - 支持 `{ source: 'kb_doc', courseCode, docId, syllabusDocId? }` 或 `{ source: 'topic' | 'weakest', courseCode, topic, syllabusDocId? }`；
+   - 自动读取同科 `syllabus` 文档（若未指定则取最新一篇，截断上限 8000 字）+ 来源讲义（上限 14000 字）+ 当前 `tutorStyle`；
+   - 调用宿主模型生成结构化微课 JSON，经 `parseAiLessonJson` 严格校验后原子落盘并返回 `{ lesson, syllabusUsed, model }`。
+2. **随堂费曼复述点评（`POST /lessons/feynman`）**：
+   - 提交 `{ lessonId, unitId, explanation }`，结合本节 `examPoints` 与当前 `tutorStyle` 让 AI 给出精准点评（指出答对点、遗漏采分点与易混提醒，给出 `passed: boolean` 与改进建议），并持久化至该小节的 `feynmanFeedback`（若 `passed: true` 可自动标记 `completed: true`）。
+3. **本节上下文追问（`POST /lessons/ask`）**：
+   - 提交 `{ lessonId, unitId, question, quickAction?: 'simpler_example' | 'exam_trick' | 'custom' }`，携带本节知识点与最近 6 条 `qaHistory` 向宿主模型追问，并将问答持久化至 `qaHistory`。
+4. **标记小节完成（`POST /lessons/progress`）**：
+   - 提交 `{ lessonId, unitId, completed: boolean }`，原子更新进度。
+5. **学完一键闭环**：
+   - 前端在每节微课底部提供：
+     - **「🔊 朗读本节精讲」**（直接复用 v1.6.0 统一朗读引擎，支持浏览器原生与外置本地真人 TTS）；
+     - **「✨ 本节采分点一键拆卡入库」**（调用现有 `POST /ai/split-cards` 将本节 `examPoints` 拆为原子背诵卡写入对应科目 `背诵卡.md`）；
+     - 随堂检验题答错时可一键 **「记入错题本」**（调用现有 `POST /mistakes/create`）。
+
+### 14.4 v2.0.0 新增 HTTP API（`BASE = /api/zikao-workbench`，严格静态路径）
+
+| 方法与路径 | 用途 | 核心请求 / 响应 |
+|---|---|---|
+| `GET /lessons` | 获取微课列表（含进度与考纲感知标记） | 可选 `?course=...`，返回 `{ items, warnings }` |
+| `GET /lessons/detail` | 获取单套微课完整内容 | 查询 `?lessonId=...`，返回 `{ lesson }` |
+| `POST /lessons/generate` | 生成考纲分级交互式微课并落盘 | `{ source, courseCode, docId?, topic?, syllabusDocId? }` → 返回 `201 { lesson, syllabusUsed, model }` |
+| `POST /lessons/progress` | 更新小节完成状态 | `{ lessonId, unitId, completed }` → 返回 `{ lesson }` |
+| `POST /lessons/feynman` | 提交费曼复述并获取 AI 采分点点评 | `{ lessonId, unitId, explanation }` → 返回 `{ feedback, passed, lesson, model }` |
+| `POST /lessons/ask` | 本节微课上下文追问 / 换个例子 / 真题考法 | `{ lessonId, unitId, question?, quickAction? }` → 返回 `{ answer, lesson, model }` |
+| `POST /lessons/delete` | 删除指定微课 | `{ lessonId }` → 返回 `{ deletedLessonId }` |
+
+### 14.5 前端导航与联动（`src/client.js`）
+
+- 顶部 Tab 栏新增 **「🎓 课程精讲」**（位于「今日驾驶舱」与「卡片复习」之间，形成「学新课 → 刷卡 → 错题 → 测验 → 知识库 → 复盘」完整学习链路）；
+- 「本地知识库」文档详情页新增 **「🎓 生成考纲微课精讲」** 按钮，「今日驾驶舱」木桶短板 Top 5 每行新增 **「🎓 微课重学」** 按钮，均一键跳转「课程精讲」Tab 并带入对应讲义/考点；
+- `README.md` 新增 `v2.0.0` 特性说明，并在文末增设 **「致谢 / Inspiration」** 栏目致谢 MIT 开源项目 `Kaiji-Z/LookatStudy`。

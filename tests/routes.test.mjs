@@ -703,3 +703,65 @@ test('v1.6.0 HTTP API: AI 20题仿真大卷两阶段分批生成（防撞题）�
     await cleanup()
   }
 })
+
+test('v2.0.0 HTTP 微课：考纲匹配、开课、进度、点评、追问、删除', async t => {
+  const { dir, cleanup } = await createTempStudyDir()
+  const { ctx, call } = createMockDshContext()
+  const prompts = []
+  const draft = JSON.stringify({ title: '审美', overviewMap: '主线', units: [{
+    title: '优美', depthTier: 'core', syllabusLevel: '掌握', intuition: '类比', examPoints: ['和谐'],
+    checkQuestion: { type: 'short', stem: '特征', answer: '和谐', explanation: '静穆' },
+    feynmanPrompt: '复述',
+  }] })
+  let reply = draft
+  const llm = {
+    listProviders: async () => ['mock'], listModels: async () => ['mock-flash'],
+    stream: async input => {
+      prompts.push(JSON.stringify(input.messages || input.userPrompt))
+      return { text: reply, model: 'mock-flash' }
+    },
+  }
+  ctx.get = name => name === 'llm' ? llm : null
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+  t.after(async () => { dispose(); await cleanup() })
+  const post = (path, body) => call('POST', API_BASE + path, body)
+  const get = path => call('GET', API_BASE + '/lessons' + path)
+  await post('/profile/init', { templateId: 'zhejiang-chinese-202704' })
+  const courseCode = '00037'
+  const generate = input => post('/lessons/generate', { courseCode, ...input })
+  const fallback = await generate({ source: 'weakest', topic: '形式' })
+  assert.equal(fallback.json.data.syllabusUsed, false)
+  const save = async (title, docType) => (await post('/kb/save', { title, docType, courseCode, content: title + '正文' })).json.data.doc.docId
+  const docId = await save('讲义', 'handout')
+  const syllabusDocId = await save('旧纲', 'syllabus')
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const latest = await save('新纲', 'syllabus')
+  const topic = { source: 'topic', topic: '优美' }
+  assert.equal((await generate({ ...topic, syllabusDocId: docId })).status, 400)
+  assert.equal(prompts.length, 1)
+  assert.equal((await generate({ ...topic, syllabusDocId })).json.data.lesson.syllabusDocId, syllabusDocId)
+  const created = await generate({ source: 'kb_doc', docId })
+  assert.equal(created.status, 201)
+  const { lessonId, units } = created.json.data.lesson
+  assert.equal(created.json.data.lesson.syllabusDocId, latest)
+  assert.match(prompts.at(-1), /讲义正文.*新纲正文/)
+  const ids = { lessonId, unitId: units[0].unitId }
+  const progress = completed => post('/lessons/progress', { ...ids, completed })
+  assert.equal((await progress('false')).status, 400)
+  for (const value of [true, false]) assert.equal((await progress(value)).json.data.lesson.units[0].completed, value)
+  reply = '{"feedback":"抓住和谐","passed":true}'
+  const grade = await post('/lessons/feynman', { ...ids, explanation: '和谐' })
+  assert.equal(grade.json.data.passed, true)
+  reply = '例如溪水'
+  await post('/lessons/ask', { ...ids, quickAction: 'simpler_example' })
+  await post('/lessons/ask', { ...ids, question: '还有呢' })
+  assert.match(prompts.at(-1), /例如溪水.*还有呢/)
+  const detail = () => get('/detail?lessonId=' + lessonId)
+  const u = (await detail()).json.data.lesson.units[0]
+  assert.equal(u.feynmanFeedback, '抓住和谐')
+  assert.equal(u.qaHistory.length, 4)
+  const list = (await get('?course=00037')).json.data.items
+  assert.equal(list.find(item => item.lessonId === lessonId).completedUnits, 1)
+  assert.equal((await post('/lessons/delete', { lessonId })).json.data.deletedLessonId, lessonId)
+  assert.equal((await detail()).status, 404)
+})

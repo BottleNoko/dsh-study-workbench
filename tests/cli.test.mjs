@@ -7,7 +7,7 @@ import { initProfile } from '../src/core/profile-store.js'
 import { createTempStudyDir } from './helpers/fixture.js'
 
 const execFileAsync = promisify(execFile)
-const CLI_PATH = join(process.cwd(), 'bin', 'zikao-cli.mjs')
+const CLI_PATH = join(process.cwd(), 'bin', 'study-cli.mjs')
 
 async function runCli(args) {
   const { stdout } = await execFileAsync(process.execPath, [CLI_PATH, ...args])

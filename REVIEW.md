@@ -4106,3 +4106,25 @@ EPERM: operation not permitted, mkdtemp
 - [x] P0（2/2）与 P1（10/10）及 P2（2/2）全部清零
 - [x] `npm run check && npm test` **64/64 全量通过**
 - [x] 纯净 DSH 沙盒实测通过（外置 TTS 面板与 Edge-TTS/Kokoro/Fish-Speech 预设保存恢复、20/28 题仿真大卷选项与「跟随大卷建议时长」、答题页「💾 存入卷库」，全程 0 控制台错误）
+
+
+---
+
+# v2.0.0 独立审计报告与修复回执（「🎓 课程精讲」· Codex `gpt-6.3-astra` 编码 + 独立审查）
+
+**实现者**：Codex CLI (`gpt-6.3-astra`)（M27–M29 全量编码与测试，首轮 69/69 全过，代码精炼度极高）  
+**独立审计员**：Antigravity（按 `AGENTS.md §2.3` 对照 `SPEC.md §14` 与 `git diff` 逐行审计）
+
+## 审计发现与清零记录（0 P0 · 3 P1 · 1 P2）
+
+- **P0（0 项）**：未发现路径穿越、符号链接绕过、真实学习区触碰或并发状态损坏。`lessons-store.js` 的 `resolveSafePath` + `lstatSync` + `withFileLock` + `nonce` 防注入与 `reqSeq` 过期响应丢弃均一次到位。
+- [x] **P1-01 `[已修复]` AI 解析不完整 JSON 误报 `400 INVALID_INPUT`**：`parseAiLessonJson` 改为将模型返回结构校验异常统一包装为 `502 AI_PARSE_FAILED`，并对单选答案字母自动归一化大写，避免上游模型抖动误报客户端错误。
+- [x] **P1-02 `[已修复]` 损坏的微课 JSON 文件无法通过 `deleteLesson` 删除**：`deleteLesson` 原先在锁内先调用 `getLesson` 校验内容，导致磁盘损坏文件无法删除；已改为在同路径文件锁内直接 `unlink` 并将 `ENOENT` 映射为 `404 LESSON_NOT_FOUND`。
+- [x] **P1-03 `[已修复]` `LessonsTab` 删除使用原生 `window.confirm`**：在嵌入式 DSH WebView 中原生弹窗可能被静默拦截；已改为与全站一致的「删除微课 → 确认删除 / 取消」内联二次确认按钮。
+- [x] **P2-01 `[已修复]` 微课朗读未沿用用户已保存语速**：`LessonUnit` 朗读改为透传 `rate: loadSavedTtsRate()`。
+
+## 最终准入状态
+
+- [x] P0（0/0）与 P1（3/3）及 P2（1/1）全部清零
+- [x] `npm run check && npm test` **69/69 全量通过**
+- [x] 纯净 DSH 沙盒实测通过（顶部 7 Tab、首页「🎓 微课重学」联动、三档考纲徽章 `🔥 核心精讲 / 📘 理解辨析 / ⚡ 知会略讲`、易混对比表、随堂单选核对与进度条 `1/3`、内联二次确认删除，全程 0 控制台错误）

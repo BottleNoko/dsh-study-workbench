@@ -2526,7 +2526,243 @@ window.__ModuleLoader__.load({
     ]
     const KB_DOC_TYPE_LABEL = Object.fromEntries(KB_DOC_TYPES)
 
-    function KnowledgeBaseTab({ courses, refreshTick, onNotify, onOverviewChanged }) {
+    const tierLabels = { core: '🔥 核心精讲', understand: '📘 理解辨析', skim: '⚡ 知会略讲' }
+
+    function LessonsTab({ courses, initial, weakest, onNotify, onOverviewChanged }) {
+      const [courseCode, setCourse] = useState(initial.courseCode || courses[0]?.code || '')
+      const [source, setSource] = useState(initial.source || 'topic')
+      const [topic, setTopic] = useState(initial.topic || '')
+      const [docId, setDoc] = useState(initial.docId || '')
+      const [syllabusDocId, setSyllabus] = useState('')
+      const [docs, setDocs] = useState([])
+      const [items, setItems] = useState([])
+      const [warnings, setWarnings] = useState([])
+      const [lesson, setLesson] = useState(null)
+      const [index, setIndex] = useState(0)
+      const [confirmDelete, setConfirmDelete] = useState(false)
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const reqSeq = useRef(0)
+      const unit = lesson?.units[index]
+      const syllabi = docs.filter(d => d.docType === 'syllabus')
+      const weak = weakest.filter(t => t.courseCode === courseCode)
+      const done = lesson?.units.filter(u => u.completed).length
+      const post = (path, body) => apiFetch(path, { method: 'POST', body: JSON.stringify(body) })
+
+      async function run(label, work) {
+        const seq = ++reqSeq.current
+        setBusy(label)
+        setError('')
+        try {
+          const apply = await work()
+          if (seq === reqSeq.current) apply()
+        } catch (err) {
+          if (seq === reqSeq.current) setError(err.message)
+        } finally {
+          if (seq === reqSeq.current) setBusy('')
+        }
+      }
+
+      function load() {
+        const query = '?course=' + encodeURIComponent(courseCode)
+        run('读取微课和资料…', async () => {
+          const [list, kb] = await Promise.all([apiFetch('/lessons' + query), apiFetch('/kb/docs' + query)])
+          return () => {
+            setItems(list.items)
+            setDocs(kb.items)
+            setWarnings([...list.warnings, ...kb.warnings])
+          }
+        })
+      }
+
+      useEffect(() => {
+        load()
+        return () => { reqSeq.current++; stopSpeech() }
+      }, [courseCode])
+
+      function changeCourse(code) {
+        if (code === courseCode) return
+        reqSeq.current++
+        setCourse(code)
+        setLesson(null)
+        setItems([])
+        setWarnings([])
+        setDocs([])
+        setDoc('')
+        setSyllabus('')
+        setTopic('')
+      }
+
+      function show(next, resume = false) {
+        setConfirmDelete(false)
+        if (resume) {
+          stopSpeech()
+          setIndex(Math.max(0, next.units.findIndex(u => !u.completed)))
+        }
+        setLesson(next)
+        const { units, lessonId, title, syllabusAware } = next
+        const summary = { lessonId, title, syllabusAware, totalUnits: units.length, completedUnits: units.filter(u => u.completed).length }
+        setItems(old => [summary, ...old.filter(i => i.lessonId !== lessonId)])
+      }
+
+      function open(id) {
+        setConfirmDelete(false)
+        if (!id) { stopSpeech(); setLesson(null); return }
+        run('打开微课…', async () => {
+          const result = await apiFetch('/lessons/detail?lessonId=' + encodeURIComponent(id))
+          return () => show(result.lesson, true)
+        })
+      }
+
+      function generate() {
+        setConfirmDelete(false)
+        run('正在按考纲编排微课…', async () => {
+          const result = await post('/lessons/generate', { courseCode, source, docId, topic, syllabusDocId })
+          return () => show(result.lesson, true)
+        })
+      }
+
+      function remove() {
+        run('正在删除…', async () => {
+          await post('/lessons/delete', { lessonId: lesson.lessonId })
+          return () => {
+            stopSpeech()
+            setConfirmDelete(false)
+            setItems(old => old.filter(i => i.lessonId !== lesson.lessonId))
+            setLesson(null)
+          }
+        })
+      }
+
+      function submit(path, body, after) {
+        run('正在处理…', async () => {
+          const result = await post(path, path.startsWith('/lessons/')
+            ? { lessonId: lesson.lessonId, unitId: unit.unitId, ...body } : body)
+          return () => {
+            if (result.lesson) show(result.lesson)
+            else onOverviewChanged()
+            after?.(result)
+          }
+        })
+      }
+
+      function select(label, value, change, options, disabled = !!busy) {
+        return h('label', { className: 'zw-row' }, label,
+          h('select', { className: 'zw-input', style: { maxWidth: '100%' }, value, disabled, onChange: e => change(e.target.value) },
+            options.map(([key, name]) => h('option', { key, value: key }, name))))
+      }
+
+      return h('div', { style: { overflowWrap: 'anywhere' } },
+        h('div', { className: 'zw-card' },
+          h('div', { className: 'zw-card-title' }, '🎓 课程精讲',
+            select('科目', courseCode, changeCourse, courses.map(c => [c.code, c.name]), !!busy && busy !== '读取微课和资料…')),
+          h('div', { className: 'zw-row' },
+            select('开课方式', source, value => { setSource(value); setTopic('') },
+              [['topic', '输入考点'], ['kb_doc', '知识库讲义'], ['weakest', '木桶短板']]),
+            source === 'kb_doc'
+              ? select('讲义', docId, setDoc, [['', '选择文档'], ...docs.map(d => [d.docId, d.title])])
+              : source === 'weakest'
+                ? select('短板', topic, setTopic, [['', weak.length ? '选择薄弱考点' : '本科暂无短板'], ...weak.map(t => [t.tag, t.tag])])
+                : h('input', { className: 'zw-input', placeholder: '例如：优美与崇高的区别', value: topic, maxLength: 2000, disabled: !!busy, onChange: e => setTopic(e.target.value) }),
+            select('考纲', syllabusDocId, setSyllabus, [['', '自动匹配最新考纲'], ...syllabi.map(d => [d.docId, d.title])]),
+            h('button', { className: 'zw-btn zw-btn-primary', disabled: !!busy || !courseCode || (source === 'kb_doc' ? !docs.some(d => d.docId === docId) : !topic.trim()), onClick: generate }, '生成微课')),
+          !busy && !syllabi.length && h('p', { className: 'zw-sub' }, '本科暂无考纲，将按常见考频和题型推断讲解深度。可在知识库上传资料并标为考纲。'),
+          h('div', { className: 'zw-row', style: { marginTop: 12 } },
+            select('继续学习', lesson?.lessonId || '', open, [['', '选择已保存的微课'], ...items.map(i =>
+              [i.lessonId, i.title + ' · ' + i.completedUnits + '/' + i.totalUnits + (i.syllabusAware ? ' · 已用考纲' : ' · 推断')])]),
+            lesson && (confirmDelete
+              ? h('div', { className: 'zw-row', style: { gap: 4 } },
+                  h('button', { type: 'button', className: 'zw-btn zw-btn-danger', disabled: !!busy, onClick: remove }, '确认删除'),
+                  h('button', { type: 'button', className: 'zw-btn', disabled: !!busy, onClick: () => setConfirmDelete(false) }, '取消'))
+              : h('button', { type: 'button', className: 'zw-btn zw-btn-warn', disabled: !!busy, onClick: () => setConfirmDelete(true) }, '删除微课'))),
+          h(WarningsBox, { warnings }),
+          error && h('div', { className: 'zw-error', role: 'alert' }, error, ' ', h('button', { className: 'zw-btn', onClick: load }, '刷新列表'))),
+        busy && h('div', { role: 'status', className: 'zw-sub' }, busy),
+        lesson && h('div', { className: 'zw-card' },
+          h('div', { className: 'zw-card-title' }, lesson.title,
+            h('span', { className: 'zw-pill' }, lesson.syllabusAware ? '已参考考纲' : '按考频推断')),
+          h('div', { className: 'zw-flash-a' }, lesson.overviewMap),
+          h('div', { className: 'zw-row' }, '已完成 ' + done + '/' + lesson.units.length,
+            h('progress', { value: done, max: lesson.units.length, style: { flex: 1, accentColor: '#4f46e5' } })),
+          h('div', { className: 'zw-row', style: { marginTop: 12 } }, lesson.units.map((u, i) =>
+            h('button', { key: u.unitId, className: 'zw-btn' + (index === i ? ' zw-btn-primary' : ''), disabled: !!busy,
+              onClick: () => { stopSpeech(); setIndex(i); setError('') } },
+            (u.completed ? '✓ ' : '') + (i + 1) + '. ' + u.title, h('br'),
+            h('span', { className: 'zw-pill' }, tierLabels[u.depthTier] + ' · ' + u.syllabusLevel))))),
+        unit && h(LessonUnit, { key: lesson.lessonId + ':' + unit.unitId, lesson, unit, submit, busy: !!busy, onNotify,
+          next: index + 1 < lesson.units.length ? () => { stopSpeech(); setIndex(index + 1) } : null }))
+    }
+
+    function LessonUnit({ lesson, unit, submit, busy, onNotify, next }) {
+      const [answer, setAnswer] = useState('')
+      const [revealed, reveal] = useState(false)
+      const [recorded, setRecorded] = useState(false)
+      const [explanation, setExplanation] = useState('')
+      const [question, setQuestion] = useState('')
+      const q = unit.checkQuestion
+      const single = q.type === 'single'
+      const correct = answer === q.answer
+      const button = (label, onClick, disabled = false, primary = false) =>
+        h('button', { className: 'zw-btn' + (primary ? ' zw-btn-primary' : ''), disabled: busy || disabled, onClick }, label)
+      const row = (...children) => h('div', { className: 'zw-row', style: { marginTop: 10 } }, ...children)
+      const area = (placeholder, value, set, locked = false) => h('textarea', {
+        className: 'zw-textarea', rows: 3, maxLength: 4000,
+        placeholder, value, disabled: busy || locked, onChange: e => set(e.target.value),
+      })
+      const card = (title, ...children) => h('section', { className: 'zw-card' }, h('div', { className: 'zw-card-title' }, title), ...children)
+      const ask = quickAction => submit('/lessons/ask', { quickAction, question }, () => {
+        if (quickAction === 'custom') setQuestion('')
+      })
+      const speak = () => speakTextQueue([unit.title, unit.intuition, ...unit.examPoints,
+        ...unit.contrastTable.map(r => [r.dimension, r.left, r.right].join('，'))].join('。'), { rate: loadSavedTtsRate(), onError: onNotify })
+      const record = () => submit('/mistakes/create', {
+        course: lesson.courseCode + ' ' + lesson.courseName, questionType: single ? '单选' : '简答',
+        topic: unit.title, originalQuestion: [q.stem, ...q.options].join('\n'), myAnswer: answer,
+        standardAnswer: q.answer, reason: q.explanation,
+      }, () => { setRecorded(true); onNotify('已记入错题本') })
+      const split = () => submit('/ai/split-cards', {
+        courseCode: lesson.courseCode, defaultTag: unit.title, sourceText: unit.examPoints.join('\n'), autoImport: true,
+      }, result => onNotify('已入库 ' + result.addedCount + ' 张，跳过重复 ' + result.skippedCount + ' 张'))
+
+      return h('div', null,
+        card(unit.title + ' · 大白话',
+          h('div', { className: 'zw-flash-a' }, unit.intuition),
+          row(button('🔊 朗读本节精讲', speak), button('停止朗读', stopSpeech)),
+          h('h4', null, '考试采分点'),
+          h('ol', null, unit.examPoints.map((p, i) => h('li', { key: i }, p))),
+          unit.contrastTable.length > 0 && h('table', { style: { width: '100%', textAlign: 'left', lineHeight: 1.8 } },
+            h('caption', null, '易混概念对比'),
+            h('tbody', null, unit.contrastTable.map((r, i) => h('tr', { key: i },
+              h('th', { scope: 'row' }, r.dimension), h('td', null, r.left), h('td', null, r.right))))),
+          row(button('✨ 本节采分点一键拆卡入库', split))),
+        card('随堂检验', h('p', null, q.stem),
+          single ? q.options.map((option, i) => {
+            const letter = 'ABCDEF'[i]
+            return h('label', { key: letter, className: 'zw-block', style: { justifyContent: 'flex-start' } },
+              h('input', { type: 'radio', checked: answer === letter, disabled: revealed || busy, onChange: () => setAnswer(letter) }),
+              /^[A-F][.、:：)）．]/.test(option.trim()) ? option : letter + '. ' + option)
+          }) : area('写下你的答案', answer, setAnswer, revealed),
+          !revealed ? row(button('核对答案', () => reveal(true), !answer.trim())) :
+            h('div', null, h('div', { className: 'zw-flash-a' },
+              (single ? (correct ? '答对了！' : '再想一想。') : '请对照采分点自评。') + '参考答案：' + q.answer + '\n' + q.explanation),
+            row((!single || !correct) && button(recorded ? '已记入错题本' : '记入错题本', record, recorded),
+              button('再练一次', () => { reveal(false); setAnswer('') })))),
+        card('费曼复述', h('p', null, unit.feynmanPrompt), area('用自己的话讲一遍', explanation, setExplanation),
+          row(button('请 AI 点评', () => submit('/lessons/feynman', { explanation },
+            result => onNotify(result.passed ? '复述通过，本节已完成' : '请参考点评再练一次')), !explanation.trim())),
+          unit.feynmanFeedback && h('p', { className: 'zw-flash-a' }, unit.feynmanFeedback)),
+        card('本节追问',
+          unit.qaHistory.map((msg, i) => h('p', { key: i, style: { whiteSpace: 'pre-wrap' } },
+            h('strong', null, msg.role === 'user' ? '我 · ' : '助教 · '), msg.text)),
+          area('还有哪里没弄懂？', question, setQuestion),
+          row(button('换个生活例子重讲', () => ask('simpler_example')), button('举道真题考法', () => ask('exam_trick')),
+            button('追问', () => ask('custom'), !question.trim(), true))),
+        row(button(unit.completed ? '✓ 已完成 · 撤销' : '标记本节完成',
+          () => submit('/lessons/progress', { completed: !unit.completed }), false, !unit.completed),
+          next && button('下一节 →', next)))
+    }
+
+    function KnowledgeBaseTab({ onLesson, courses, refreshTick, onNotify, onOverviewChanged }) {
       const [courseFilter, setCourseFilter] = useState('')
       const [docTypeFilter, setDocTypeFilter] = useState('')
       const [keyword, setKeyword] = useState('')
@@ -2981,6 +3217,8 @@ window.__ModuleLoader__.load({
                     { className: 'zw-input', value: activeDoc.docType || 'other', disabled: busy, onChange: (e) => handleChangeDocType(e.target.value) },
                     KB_DOC_TYPES.map(([k, label]) => h('option', { key: k, value: k }, `类型：${label}`)),
                   ),
+                  h('button', { className: 'zw-btn', disabled: busy || editMode || !activeDoc.courseCode,
+                    onClick: () => onLesson({ source: 'kb_doc', courseCode: activeDoc.courseCode, docId: activeDoc.docId }) }, '🎓 生成考纲微课精讲'),
                   h('button', { className: 'zw-btn', onClick: () => setEditMode((v) => !v) }, editMode ? '取消编辑' : '编辑原文'),
                   h('button', { className: 'zw-btn', onClick: () => { setActiveDoc(null); setAiOutput(null) } }, '返回列表'),
                 ),
@@ -5249,6 +5487,11 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState(null)
       const [tab, setTab] = useState('today')
+      const [lessonSeed, setLessonSeed] = useState({})
+      function launchLesson(seed) {
+        setLessonSeed(seed)
+        switchTab('lessons')
+      }
       const [cardDrillFilter, setCardDrillFilter] = useState({ course: '', tag: '', includeAll: false, seq: 0 })
       const [refreshTick, setRefreshTick] = useState(0)
       const [toast, setToast] = useState('')
@@ -5539,6 +5782,7 @@ window.__ModuleLoader__.load({
           { className: 'zw-tabs' },
           [
             ['today', T('tabToday')],
+            ['lessons', '🎓 课程精讲'],
             ['cards', `${T('tabCards')} (${data.reviewSummary?.dueToday ?? 0})`],
             ['mistakes', `${T('tabMistakes')} (${data.mistakesSummary?.pending ?? 0})`],
             ['quiz', T('tabQuiz')],
@@ -5587,6 +5831,7 @@ window.__ModuleLoader__.load({
                           h('strong', null, `${t.courseName} · ${t.tag}`),
                           h('span', { className: 'zw-sub' }, `已学 ${t.studiedCount}/${t.totalCount}（覆盖 ${t.coveragePct}%）· 薄弱 ${t.weakCardCount} 张 · 到期 ${t.dueCount} 张`),
                         ),
+                        h('button', { type: 'button', className: 'zw-btn', onClick: () => launchLesson({ source: 'weakest', courseCode: t.courseCode, topic: t.tag }) }, '🎓 微课重学'),
                         h('button', { type: 'button', className: 'zw-btn', onClick: () => handleDrillTopic(t) }, '定向刷此考点'),
                       )
                     }),
@@ -5630,6 +5875,7 @@ window.__ModuleLoader__.load({
               }),
             )
           : null,
+        tab === 'lessons' ? h(LessonsTab, { courses: profile.courses, initial: lessonSeed, weakest: data.masterySummary?.weakestTopics || [], onNotify: flash, onOverviewChanged: loadAfterMutation }) : null,
         tab === 'cards'
           ? h(CardsReviewTab, { courses: profile.courses, reviewEngine: profile.reviewEngine || 'sm2', initialFilter: cardDrillFilter, refreshTick, onNotify: flash, onOverviewChanged: loadAfterMutation })
           : null,
@@ -5647,7 +5893,7 @@ window.__ModuleLoader__.load({
             })
           : null,
         tab === 'kb'
-          ? h(KnowledgeBaseTab, { courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: loadAfterMutation })
+          ? h(KnowledgeBaseTab, { onLesson: launchLesson, courses: profile.courses, refreshTick, onNotify: flash, onOverviewChanged: loadAfterMutation })
           : null,
         tab === 'plan'
           ? h(

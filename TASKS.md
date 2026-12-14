@@ -335,3 +335,46 @@
 - [x] **M26.1 `npm run check && npm test` 全量通过（64/64）**
 - [x] **M26.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1（2 P0 + 10 P1 + 2 P2 全部清零）**
 - [x] **M26.3 独立纯净 DSH 沙盒实测（外置 TTS 配置与回退、20/28 题大卷选项与存入卷库，0 控制台错误）—— 待用户确认提交发布 `v1.6.0`**
+
+---
+
+# v2.0.0 任务清单（「🎓 课程精讲」考纲分级交互式微课学习舱 · Codex CLI 编码 + 独立审计验收）
+
+## Milestone 27：考纲分级微课引擎与本地存储（`src/core/lessons-store.js`）
+
+- [x] **M27.1 实现微课存储与严格 Schema 校验（`src/core/lessons-store.js`）**
+  - 实现 `validateLesson`、`listLessons`、`getLesson`、`saveLesson`、`deleteLesson`、`updateUnitProgress`、`appendUnitQa`、`saveUnitFeynman`（独立原子文件 `.workbench/lessons/<lessonId>.json`，保存/修改/删除共享同路径文件锁，禁止路径穿越与控制字符注入）。
+  - 实现 `buildLessonGeneratePrompt`（自动接入同科 `syllabus` 考纲文档，明确要求按 `core` 精讲 / `understand` 辨析 / `skim` 略讲三档分配篇幅，随机 nonce 防注入）与 `parseAiLessonJson`（平衡花括号提取 + 严格校验 1..8 小节与客观题选项合法性）。
+  - 实现 `buildFeynmanPrompt` / `parseFeynmanJson` 与 `buildUnitAskPrompt`。
+- [x] **M27.2 编写 M27 单元测试并通过（`tests/lessons-store.test.mjs`）**
+  - 覆盖：Schema 与路径安全拦截、考纲注入与 3 档 `depthTier` 解析、费曼点评 JSON 校验、进度更新、QA 20 条上限截断、删除与并发锁安全。
+
+---
+
+## Milestone 28：v2.0.0 HTTP API 与 `package.json` 升级
+
+- [x] **M28.1 在 `src/api/routes.js` 接入 7 个静态微课路由并升级 `package.json` 至 `2.0.0`**
+  - 新增 `GET /lessons`、`GET /lessons/detail`、`POST /lessons/generate`、`POST /lessons/progress`、`POST /lessons/feynman`、`POST /lessons/ask`、`POST /lessons/delete`；
+  - `package.json` `check` 脚本纳入 `src/core/lessons-store.js`。
+- [x] **M28.2 在 `tests/routes.test.mjs` 补充 v2.0.0 端到端 HTTP 集成测试并通过**
+  - 覆盖：自动命中知识库 `syllabus` 考纲生成微课、进度切换、费曼点评、追问持久化与删除。
+
+---
+
+## Milestone 29：v2.0.0 前端「🎓 课程精讲」学习舱与 `README.md` 致谢
+
+- [x] **M29.1 在 `src/client.js` 实现 `LessonsTab` 交互式微课学习舱与跨 Tab 联动**
+  - 顶部新增「🎓 课程精讲」Tab；支持 3 种开课方式（知识库讲义 / 输入考点 / 首页木桶短板直达），支持选择或自动匹配考纲文档；
+  - 左侧/顶部闯关进度条清晰展示各节 `🔥 核心精讲 / 📘 理解辨析 / ⚡ 知会略讲` 徽章与 `syllabusLevel` 标签；
+  - 主学习区展示：大白话直觉（带「🔊 朗读本节」按钮）、采分点列表、易混概念对比表、随堂检验题（支持一键记错题）、费曼复述输入与 AI 点评、快捷追问（「换个生活例子重讲」「举道真题考法」+ 自由追问）、一键「✨ 本节采分点拆卡入库」；
+  - 在「本地知识库」文档详情页新增「🎓 生成微课精讲」按钮，在「今日驾驶舱」木桶短板行新增「🎓 微课重学」按钮；
+  - 注意防过期请求竞态（reqSeq）与异常优雅提示。
+- [x] **M29.2 更新 `README.md` 补充 `v2.0.0` 特性与「致谢 / Inspiration（LookatStudy）」栏目**
+
+---
+
+## Milestone 30：v2.0.0 独立审计、修复清零与纯净 DSH 沙盒实测
+
+- [x] **M30.1 `npm run check && npm test` 全量通过（69/69）**
+- [x] **M30.2 保持未提交状态由独立审计员审查 `git diff` 并清零全部 P0/P1（0 P0 + 3 P1 + 1 P2 清零）**
+- [x] **M30.3 独立纯净 DSH 沙盒实测（课程精讲开课、考纲精讲/略讲分级展示、随堂检验与费曼点评、跨 Tab 联动，0 控制台错误）—— 待用户确认提交发布 `v2.0.0`**

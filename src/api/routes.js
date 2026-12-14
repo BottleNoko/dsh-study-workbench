@@ -1,3 +1,4 @@
+import * as lessons from '../core/lessons-store.js'
 import { inspectLlmService, invokeHostLlm, invokeHostVisionLlm } from '../core/ai-runner.js'
 import { buildAiDiagnosePrompt, computeAnalyticsSummary } from '../core/analytics.js'
 import { withFileLock } from '../core/atomic-fs.js'
@@ -1518,6 +1519,102 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8' },
         })
+      },
+    },
+    {
+      path: API_BASE + '/lessons',
+      methods: ['GET'],
+      handler: async request => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const courseCode = new URL(request.url, 'http://localhost').searchParams.get('course')
+        return ok(await lessons.listLessons(root, { courseCode }))
+      },
+    },
+    {
+      path: API_BASE + '/lessons/detail',
+      methods: ['GET'],
+      handler: async request => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        return ok({ lesson: await lessons.getLesson(root, new URL(request.url, 'http://localhost').searchParams.get('lessonId')) })
+      },
+    },
+    {
+      path: API_BASE + '/lessons/generate',
+      methods: ['POST'],
+      handler: async request => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const { source, courseCode, topic, docId, syllabusDocId } = await readJsonBody(request)
+        const course = profile.courses.find(c => c.code === courseCode)
+        if (!course || !['kb_doc', 'topic', 'weakest'].includes(source)) {
+          throw new WorkbenchError('INVALID_INPUT', '请选择有效科目和微课来源', 400)
+        }
+        const doc = source === 'kb_doc' ? await readKbDoc(root, profile, docId) : null
+        if (doc && doc.courseCode !== courseCode) throw new WorkbenchError('INVALID_INPUT', '讲义须属于当前科目', 400)
+        const selected = syllabusDocId || (await listKbDocs(root, profile, { course: courseCode, docType: 'syllabus' })).items[0]?.docId
+        const syllabus = selected ? await readKbDoc(root, profile, selected) : null
+        if (syllabus && (syllabus.courseCode !== courseCode || syllabus.docType !== 'syllabus')) {
+          throw new WorkbenchError('INVALID_INPUT', '请选择当前科目的考纲文档', 400)
+        }
+        const tutorStyle = getPreferences(await readState(root)).tutorStyle
+        const input = { course, source, topic, doc, syllabus, tutorStyle }
+        const { text, model } = await invokeHostLlm(ctx, { ...lessons.buildLessonGeneratePrompt(input), maxTokens: 8000 })
+        const lesson = await lessons.saveLesson(root, lessons.parseAiLessonJson(text, input))
+        return ok({ lesson, syllabusUsed: lesson.syllabusAware, model }, 201)
+      },
+    },
+    {
+      path: API_BASE + '/lessons/progress',
+      methods: ['POST'],
+      handler: async request => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const { lessonId, unitId, completed } = await readJsonBody(request)
+        return ok({ lesson: await lessons.updateUnitProgress(root, lessonId, unitId, completed) })
+      },
+    },
+    {
+      path: API_BASE + '/lessons/feynman',
+      methods: ['POST'],
+      handler: async request => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const { lessonId, unitId, explanation } = await readJsonBody(request)
+        const unit = lessons.findUnit(await lessons.getLesson(root, lessonId), unitId)
+        const tutorStyle = getPreferences(await readState(root)).tutorStyle
+        const { text, model } = await invokeHostLlm(ctx, lessons.buildFeynmanPrompt({ unit, explanation, tutorStyle }))
+        const result = lessons.parseFeynmanJson(text)
+        const lesson = await lessons.saveUnitFeynman(root, lessonId, unitId, result)
+        return ok({ ...result, lesson, model })
+      },
+    },
+    {
+      path: API_BASE + '/lessons/ask',
+      methods: ['POST'],
+      handler: async request => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const { lessonId, unitId, question: custom, quickAction = 'custom' } = await readJsonBody(request)
+        const actions = new Map([['simpler_example', '换个生活例子重讲'], ['exam_trick', '举道真题考法'], ['custom', custom]])
+        if (!actions.has(quickAction)) throw new WorkbenchError('INVALID_INPUT', '无效的追问方式', 400)
+        const question = actions.get(quickAction)
+        const unit = lessons.findUnit(await lessons.getLesson(root, lessonId), unitId)
+        const tutorStyle = getPreferences(await readState(root)).tutorStyle
+        const { text: answer, model } = await invokeHostLlm(ctx, lessons.buildUnitAskPrompt({ unit, question, tutorStyle }))
+        const lesson = await lessons.appendUnitQa(root, lessonId, unitId, question, answer)
+        return ok({ lesson, answer, model })
+      },
+    },
+    {
+      path: API_BASE + '/lessons/delete',
+      methods: ['POST'],
+      handler: async request => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const { lessonId } = await readJsonBody(request)
+        return ok(await lessons.deleteLesson(root, lessonId))
       },
     },
     {

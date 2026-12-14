@@ -15,7 +15,7 @@ import { discoverFromContext, resolveSafePath, resolveWorkspaceRoot, WorkbenchEr
 import { createTempStudyDir } from './helpers/fixture.js'
 
 const execFileAsync = promisify(execFile)
-const CLI_PATH = join(process.cwd(), 'bin', 'zikao-cli.mjs')
+const CLI_PATH = join(process.cwd(), 'bin', 'study-cli.mjs')
 
 test('P0-01: multi-process CLI concurrent add-card preserves all records and deduplicates identical questions', async () => {
   const { dir, cleanup } = await createTempStudyDir('zikao-mp-')
