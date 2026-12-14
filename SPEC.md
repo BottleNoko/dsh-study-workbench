@@ -606,7 +606,95 @@ zikao-workbench/
 
 ---
 
-## 12. v1.5.0 路线图预留（本阶段暂不实现）
+## 12. v1.5.0 规格：整套真题原卷库（模块 A）+ 刷卡快捷键与无损行内编辑/删除（模块 D）
 
-- **方向 A · 历年真题原卷整卷拆解与实考**：将知识库中已上传的真题卷一键拆解为结构化真题原卷存入 `.workbench/exam-papers/`，支持原卷计时实考与二刷/三刷对比。
-- **方向 D · 高频操作顺手度打磨**：卡片复习键盘快捷键（`Space` 翻面、`1/2/3/4` 评分、`R` 朗读）及面板内卡片/错题在线微调无损回写原 Markdown。
+> 版本目标：`v1.5.0` 在不增加外部运行时依赖的前提下，补齐两大高频闭环：
+> 1. **模块 A（整套真题原卷库）**：把本地知识库中的真题文档（含 PDF 选页/照片/扫描件离线 OCR 入库后的文档）、粘贴纯文本或标准真题 JSON 卷解析并保存为结构化原卷，直接在「模拟测验」Tab 按真题原序实考、二刷/三刷并对比历次得分率；同时使用标准可分发 JSON Schema 为未来资料包留好扩展底座。
+> 2. **模块 D（高频顺手度升级）**：卡片复习增加防误触键盘快捷键（`Space` 翻面、`→`/`N` 逐条揭示、`1-4` 评分、`L` 朗读），并在面板内支持背诵卡与错题本的无损行内编辑与二次确认删除（自动迁移或清理关联元数据，绝不破坏原 Markdown 结构）。
+
+### 12.1 整套真题原卷库（`src/core/exam-papers.js`）
+
+- **存储路径**：`<root>/.workbench/exam-papers/<paperId>.json`（每个真题卷独立原子文件，跨进程安全，路径严格受 `resolveSafePath` 与 `^[a-zA-Z0-9_-]{4,64}$` 校验约束，禁止路径穿越）。
+- **标准真题卷 Schema（`schemaVersion: 1`）**：
+  ```json
+  {
+    "schemaVersion": 1,
+    "paperId": "ep_202404_00037_a1b2",
+    "title": "2024年4月浙江自考《美学》真题",
+    "courseCode": "00037",
+    "courseName": "美学",
+    "year": "2024.04",
+    "durationMinutes": 150,
+    "sourceType": "kb_doc | pasted_text | json_import",
+    "sourceDocId": "可选，来自知识库时的 docId",
+    "totalScore": 100,
+    "items": [
+      {
+        "id": "q1",
+        "section": "一、单项选择题",
+        "type": "single | multi | judge | short | essay",
+        "stem": "题干文本",
+        "options": ["A. ...", "B. ..."],
+        "answer": "A",
+        "keyPoints": ["采分点1", "采分点2"],
+        "explanation": "答案解析",
+        "score": 2,
+        "topic": "考点标签"
+      }
+    ],
+    "createdAt": "ISO8601",
+    "updatedAt": "ISO8601"
+  }
+  ```
+- **安全与边界约束**：
+  - 每套原卷题目数量 `1..80` 道，单题分值 `1..100` 整数；`title`/`courseCode`/`year` 为单行字符串（禁止控制字符）；
+  - 导入 JSON 限制体积 `<= 2MB`，先解析为前端可视化预览草稿（允许逐题微调或删题），用户确认后再调用 `POST /exam-papers` 落盘；
+  - `POST /exam-papers/parse` 支持 `{ source: 'kb_doc', docId }` 或 `{ source: 'pasted_text', rawText, courseCode, title?, year? }`：调用 DSH 宿主模型按严格 JSON Schema 拆解，**仅返回规范化草案 `draftPaper`，绝不直接落盘**；
+  - 列表接口 `GET /exam-papers` 自动聚合 `quiz-history.json` 中 `source === 'exam_paper'` 且 `sourcePaperId === paper.paperId` 的历史作答记录，附加 `attemptCount`、`lastAccuracyPct`、`bestAccuracyPct`、`lastAttemptDate`。
+- **与模拟测验引擎联动**：
+  - `POST /quiz/generate` 扩展支持 `source: 'exam_paper'` + `examPaperId`，直接加载真题卷生成可作答 `paper`（完整保留原题顺序、大题分组、分值、建议时长与 `sourcePaperId`）；
+  - 交卷、判分、错题入库、A4 仿真试卷导出与历史留痕 100% 复用既有 `quiz-engine.js` 管道。
+
+### 12.2 背诵卡无损行内编辑与单卡删除（`src/core/cards-store.js`）
+
+- **`updateCard(root, profile, { courseCode, cardId, tag?, question?, answer? })`**：
+  - 在课程 `背诵卡.md` 文件锁内读取全量卡片，定位目标 `cardId`（找不到返回 `404 CARD_NOT_FOUND`）；
+  - 校验新 `tag`/`question`/`answer` 合法性（`tag`/`question` 单行禁换行，`answer` 沿用既有 `serializeCardAnswer` 保留行安全转义）；
+  - 若新 `question` 导致新 `cardId` 与其他已有卡片冲突，返回 `409 DUPLICATE_CARD`；
+  - 无损重建目标卡片块（保留文件顶部标题与其余所有卡片内容），重解析校验卡片总数不变且内容精确匹配后原子写入 `背诵卡.md`；
+  - 若 `question` 发生变化导致 `newCardId !== oldCardId`，在锁内自动将 `state.json` 中 `cards[oldCardId]`（SM-2 / FSRS 复习状态）无缝迁移至 `cards[newCardId]` 并删除旧键，确保复习进度零丢失。
+- **`deleteCard(root, profile, { courseCode, cardId })`**：
+  - 在锁内移除目标卡片块并验证剩余卡片总数精确减 1 后原子写入 `背诵卡.md`；
+  - 同步清理 `state.json` 中对应的 `cards[cardId]` 元数据，返回 `{ deletedCardId, remainingCount }`。
+
+### 12.3 错题本无损行内编辑与单条删除（`src/core/mistakes-store.js`）
+
+- **`updateMistake(root, profile, mistakeId, patch)`**：
+  - 支持更新 `topic`、`questionType`、`originalQuestion`、`reason`、`correctApproach`、`course`（均走严格单元格安全编码）；
+  - 在 `错题本.md` 文件锁内仅替换目标行（精确按解析到的行号 `lineIndex` 定位，文件其余非表格标题、注释与待办列表逐字节保留）；
+  - 原子写入后重新解析定位新记录 ID：若 `newId !== oldId`，自动在 `mistakes-meta.json` 锁内将旧 `status`、`reviewCount`、`lastReviewedAt`、`convertedCardId` 无缝迁移到 `newId` 并移除旧键。
+- **`deleteMistake(root, profile, mistakeId)`**：
+  - 在锁内精确删除目标表格行（保留表头与其他所有行及非表格区块），并同步清理 `mistakes-meta.json` 中对应覆盖记录。
+
+### 12.4 刷卡键盘快捷键（`src/client.js`）
+
+- 仅在「卡片复习」Tab 激活、且当前无模态/编辑态、且事件目标非输入元素（`INPUT`、`TEXTAREA`、`SELECT`、`isContentEditable`）且无 `Ctrl/Meta/Alt` 修饰键时生效：
+  - `Space`：未翻面时翻面显示答案；已翻面且处于多点逐条揭示状态时直接全部展开；
+  - `ArrowRight` / `KeyN`：未翻面时翻面；已翻面且有未揭示要点时逐条揭示下一条；
+  - `Digit1` / `Digit2` / `Digit3` / `Digit4`：已翻面时分别触发评分 `1 (不会)` / `2 (模糊)` / `3 (记住了)` / `4 (很熟练)`；
+  - `KeyL`：朗读当前题干（未翻面）或答案（已翻面），正在朗读时再按则停止。
+
+### 12.5 v1.5.0 新增 HTTP API（`BASE = /api/zikao-workbench`）
+
+| 方法与路径 | 用途 | 核心请求 / 响应 |
+|---|---|---|
+| `GET /exam-papers` | 获取真题原卷库列表（含已刷统计） | 可选 `?course=...`，返回 `{ items: [...] }` |
+| `GET /exam-papers/detail` | 获取单套真题原卷详情 | 查询 `?paperId=...`，返回 `{ paper }` |
+| `POST /exam-papers/parse` | 从知识库文档或粘贴纯文本 AI 解析真题草案 | `{ source: 'kb_doc'\|'pasted_text', docId?, rawText?, courseCode, title?, year? }` → 返回 `{ draftPaper, truncated, model }` |
+| `POST /exam-papers/save` | 保存/导入标准真题原卷（支持预览微调后入库） | `{ paper, overwrite?: boolean }` → 返回 `201 { paper }` |
+| `POST /exam-papers/delete` | 删除指定真题原卷 | `{ paperId }` → 返回 `{ deletedPaperId }` |
+| `POST /cards/update` | 行内编辑单张背诵卡（含进度迁移） | `{ courseCode, cardId, tag?, question?, answer? }` → 返回 `{ card, migratedFrom? }` |
+| `POST /cards/delete` | 删除单张背诵卡（同步清理复习进度） | `{ courseCode, cardId }` → 返回 `{ deletedCardId, remainingCount }` |
+| `POST /mistakes/update` | 行内编辑单条错题（含元数据迁移） | `{ mistakeId, topic?, questionType?, originalQuestion?, myAnswer?, standardAnswer?, reason?, course? }` → 返回 `{ mistake, migratedFrom? }` |
+| `POST /mistakes/delete` | 删除单条错题（同步清理/重映射元数据） | `{ mistakeId }` → 返回 `{ deletedMistakeId, remainingCount }` |
+| `POST /quiz/generate`（扩展） | 新增 `source: 'exam_paper'` + `examPaperId` | 返回按真题原序生成的完整 `paper` |

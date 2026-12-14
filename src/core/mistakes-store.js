@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { readJsonIfExists, updateFileAtomic } from './atomic-fs.js'
+import { readJsonIfExists, updateFileAtomic, withFileLock } from './atomic-fs.js'
 import { createCard } from './cards-store.js'
 import { assertStrictDate, formatLocalDate } from './schedule.js'
 import { assertSafeMarkdownTarget, resolveSafePath, WorkbenchError } from './workspace.js'
 
 export const MISTAKES_META_REL_PATH = '.workbench/mistakes-meta.json'
+const MISTAKES_OP_LOCK_REL_PATH = '.workbench/mistakes-op.lock'
 const ALLOWED_STATUS = new Set(['pending', 'reviewing', 'mastered'])
 const MISTAKE_ID_RE = /^[a-f0-9]{16}(?:_\d+)?$/
 
@@ -109,11 +110,28 @@ function formatTopicCell(topic, originalQuestion) {
  * 自动跳过表头、分隔行以及混合的非表格段落（如空行、## 标题、待办列表）。
  */
 export function parseMistakesMarkdown(markdown) {
-  const lines = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+  return parseMistakesMarkdownWithLines(markdown).map(({ lineStart: _ls, lineEnd: _le, contentEnd: _ce, eol: _eol, rawReviewCell: _r, ...rest }) => rest)
+}
+
+function parseMistakesMarkdownWithLines(markdown) {
+  const src = String(markdown || '')
   const items = []
   const seenCount = new Map()
 
-  for (const line of lines) {
+  let pos = 0
+  while (pos < src.length) {
+    let end = pos
+    while (end < src.length && src[end] !== '\n' && src[end] !== '\r') end += 1
+    let eolLen = 0
+    if (src[end] === '\r' && src[end + 1] === '\n') eolLen = 2
+    else if (src[end] === '\n' || src[end] === '\r') eolLen = 1
+    const line = src.slice(pos, end)
+    const lineStart = pos
+    const contentEnd = end
+    const lineEnd = end + eolLen
+    const eol = src.slice(end, lineEnd)
+    pos = lineEnd
+
     const cells = splitMarkdownRow(line)
     if (!cells || cells.length !== 8) continue
     if (isSeparatorRow(cells)) continue
@@ -134,9 +152,16 @@ export function parseMistakesMarkdown(markdown) {
     const dupIdx = seenCount.get(baseId) || 0
     seenCount.set(baseId, dupIdx + 1)
     const mistakeId = dupIdx === 0 ? baseId : `${baseId}_${dupIdx}`
+    const fingerprint = createHash('sha256').update(line.trim(), 'utf8').digest('hex').slice(0, 12)
 
     items.push({
+      lineStart,
+      contentEnd,
+      lineEnd,
+      eol,
+      rawReviewCell: cells[7].trim() || String(reviewCount),
       mistakeId,
+      fingerprint,
       date,
       course,
       questionType,
@@ -327,8 +352,8 @@ export async function createMistake(root, profile, input) {
  * 在单一跨进程写锁内完成读取、业务去重与批量安全追加（解决 P1-02 / P1-03）。
  */
 export async function batchCreateMistakesDedup(root, profile, payloads) {
-  if (!Array.isArray(payloads) || payloads.length === 0 || payloads.length > 30) {
-    throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..30 道错题数组', 400)
+  if (!Array.isArray(payloads) || payloads.length === 0 || payloads.length > 80) {
+    throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..80 道错题数组', 400)
   }
 
   const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ')
@@ -443,31 +468,34 @@ export async function updateMistakeStatus(root, profile, mistakeId, status, incr
     throw new WorkbenchError('INVALID_INPUT', 'incrementReview 必须为布尔值', 400)
   }
 
-  const { allItems } = await loadMistakes(root, profile)
-  const target = allItems.find((m) => m.mistakeId === mistakeId)
-  if (!target) {
-    throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${mistakeId}`, 404)
-  }
-
-  const filePath = resolveSafePath(root, MISTAKES_META_REL_PATH)
-  let updated = null
-  await updateFileAtomic(filePath, (raw) => {
-    const parsed = raw ? JSON.parse(raw) : { schemaVersion: 1, items: {} }
-    const itemsMap = parsed && typeof parsed.items === 'object' && !Array.isArray(parsed.items) ? parsed.items : {}
-    const prev = Object.hasOwn(itemsMap, mistakeId) ? itemsMap[mistakeId] : {}
-    const effectiveCount = Math.max(target.reviewCount, Number.isInteger(prev.reviewCount) ? prev.reviewCount : 0)
-    const nextCount = incrementReview ? effectiveCount + 1 : effectiveCount
-    updated = {
-      ...prev,
-      status,
-      reviewCount: nextCount,
-      lastReviewedAt: new Date().toISOString(),
+  const opLockPath = resolveSafePath(root, MISTAKES_OP_LOCK_REL_PATH)
+  return withFileLock(opLockPath, async () => {
+    const { allItems } = await loadMistakes(root, profile)
+    const target = allItems.find((m) => m.mistakeId === mistakeId)
+    if (!target) {
+      throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${mistakeId}`, 404)
     }
-    itemsMap[mistakeId] = updated
-    return `${JSON.stringify({ schemaVersion: 1, items: itemsMap }, null, 2)}\n`
-  })
 
-  return { mistakeId, ...updated }
+    const filePath = resolveSafePath(root, MISTAKES_META_REL_PATH)
+    let updated = null
+    await updateFileAtomic(filePath, (raw) => {
+      const parsed = raw ? JSON.parse(raw) : { schemaVersion: 1, items: {} }
+      const itemsMap = parsed && typeof parsed.items === 'object' && !Array.isArray(parsed.items) ? parsed.items : {}
+      const prev = Object.hasOwn(itemsMap, mistakeId) ? itemsMap[mistakeId] : {}
+      const effectiveCount = Math.max(target.reviewCount, Number.isInteger(prev.reviewCount) ? prev.reviewCount : 0)
+      const nextCount = incrementReview ? effectiveCount + 1 : effectiveCount
+      updated = {
+        ...prev,
+        status,
+        reviewCount: nextCount,
+        lastReviewedAt: new Date().toISOString(),
+      }
+      itemsMap[mistakeId] = updated
+      return `${JSON.stringify({ schemaVersion: 1, items: itemsMap }, null, 2)}\n`
+    })
+
+    return { mistakeId, ...updated }
+  })
 }
 
 export async function convertMistakeToCard(root, profile, input) {
@@ -603,4 +631,197 @@ export function renderPrintableMistakesHtml({ profileTitle, items, mode = 'revie
   ${cardsHtml}
 </body>
 </html>`
+}
+
+async function remapMistakesMeta(root, keyRemap, deletedKeys = []) {
+  const metaPath = resolveSafePath(root, MISTAKES_META_REL_PATH)
+  await updateFileAtomic(metaPath, (raw) => {
+    if (raw === null) return `${JSON.stringify({ schemaVersion: 1, items: {} }, null, 2)}\n`
+    const parsed = JSON.parse(raw)
+    const oldItems = parsed && typeof parsed.items === 'object' && !Array.isArray(parsed.items) ? parsed.items : {}
+    const delSet = new Set(deletedKeys)
+    const hasChange = deletedKeys.some((k) => Object.hasOwn(oldItems, k))
+      || [...keyRemap.keys()].some((k) => Object.hasOwn(oldItems, k))
+    if (!hasChange) return raw
+
+    const nextItems = {}
+    // 1. 先保留所有未被删除、未被重映射的既有条目（防止被迁移条目静默覆盖，解决 P0-04）
+    for (const [k, v] of Object.entries(oldItems)) {
+      if (delSet.has(k) || keyRemap.has(k)) continue
+      nextItems[k] = v
+    }
+    // 2. 再写入重映射后的条目；若目标键已有历史残留，则安全合并（保留更高 reviewCount 与 convertedCardId）
+    for (const [oldKey, newKey] of keyRemap.entries()) {
+      if (delSet.has(oldKey) || !Object.hasOwn(oldItems, oldKey)) continue
+      const moving = oldItems[oldKey]
+      if (Object.hasOwn(nextItems, newKey)) {
+        const prev = nextItems[newKey]
+        nextItems[newKey] = {
+          ...prev,
+          ...moving,
+          reviewCount: Math.max(Number(prev?.reviewCount || 0), Number(moving?.reviewCount || 0)),
+          convertedCardId: moving?.convertedCardId || prev?.convertedCardId || null,
+        }
+      } else {
+        nextItems[newKey] = moving
+      }
+    }
+    return `${JSON.stringify({ schemaVersion: 1, items: nextItems }, null, 2)}\n`
+  })
+}
+
+/**
+ * 行内编辑单条错题（v1.5.0）：按原始字节偏移精准替换目标行（逐字节保留 CRLF/CR 与所有非表格内容，P1-08），
+ * 校验可选 expectedFingerprint 防止重号漂移误改（P0-03），在统一业务锁内原子迁移元数据（P0-04）。
+ */
+export async function updateMistake(root, profile, mistakeId, patch) {
+  const cleanId = typeof mistakeId === 'string' ? mistakeId.trim() : ''
+  if (!MISTAKE_ID_RE.test(cleanId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'mistakeId 格式无效', 400)
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new WorkbenchError('INVALID_INPUT', '编辑参数必须为对象', 400)
+  }
+  const expectedFingerprint = typeof patch.expectedFingerprint === 'string' ? patch.expectedFingerprint.trim() : ''
+
+  const opLockPath = resolveSafePath(root, MISTAKES_OP_LOCK_REL_PATH)
+  const relFile = profile.paths?.mistakesFile || '03-真题与错题/错题本.md'
+  const filePath = assertSafeMarkdownTarget(root, relFile, '错题本文件')
+
+  return withFileLock(opLockPath, async () => {
+    let updatedItem = null
+    const keyRemap = new Map()
+
+    await updateFileAtomic(filePath, (raw) => {
+      if (raw === null) {
+        throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${cleanId}`, 404)
+      }
+      const beforeItems = parseMistakesMarkdownWithLines(raw)
+      const targetIdx = beforeItems.findIndex((it) => it.mistakeId === cleanId)
+      if (targetIdx === -1) {
+        throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${cleanId}`, 404)
+      }
+      const target = beforeItems[targetIdx]
+      if (expectedFingerprint && target.fingerprint !== expectedFingerprint) {
+        throw new WorkbenchError('MISTAKE_CONFLICT', '错题内容已发生变化（可能已被其他操作修改或删除），请刷新后重试', 409)
+      }
+
+      const nextCourse = patch.course !== undefined ? assertOptionalString(patch.course, 'course', 200) : target.course
+      const nextQuestionType = patch.questionType !== undefined
+        ? (assertOptionalString(patch.questionType, 'questionType', 100) || '自测')
+        : target.questionType
+      const nextTopic = patch.topic !== undefined
+        ? assertOptionalString(patch.topic, 'topic', 1000).replace(/[\r\n]+/g, ' ')
+        : target.topic
+      const nextOrig = patch.originalQuestion !== undefined
+        ? assertOptionalString(patch.originalQuestion, 'originalQuestion', 4000)
+        : target.originalQuestion
+      const nextMyAnswer = patch.myAnswer !== undefined
+        ? (assertOptionalString(patch.myAnswer, 'myAnswer', 4000) || '未作答')
+        : target.myAnswer
+      const stdInput = patch.standardAnswer !== undefined ? patch.standardAnswer : patch.correctApproach
+      const nextStd = stdInput !== undefined
+        ? assertOptionalString(stdInput, 'standardAnswer', 4000)
+        : target.standardAnswer
+      const nextReason = patch.reason !== undefined
+        ? (assertOptionalString(patch.reason, 'reason', 1000) || '待复盘')
+        : target.reason
+
+      if (!nextCourse) throw new WorkbenchError('INVALID_INPUT', '课程不能为空', 400)
+      if (!nextTopic) throw new WorkbenchError('INVALID_INPUT', '题目/考点不能为空', 400)
+      if (!nextStd) throw new WorkbenchError('INVALID_INPUT', '正确答案/采分点不能为空', 400)
+
+      const newRow = `| ${target.date} | ${escapeTableCell(nextCourse)} | ${escapeTableCell(nextQuestionType)} | ${formatTopicCell(nextTopic, nextOrig)} | ${escapeTableCell(nextMyAnswer)} | ${escapeTableCell(nextStd)} | ${escapeTableCell(nextReason)} | ${target.rawReviewCell} |`
+      const candidate = raw.slice(0, target.lineStart) + newRow + raw.slice(target.contentEnd)
+
+      const afterItems = parseMistakesMarkdownWithLines(candidate)
+      if (afterItems.length !== beforeItems.length) {
+        throw new WorkbenchError('SERIALIZATION_MISMATCH', '错题编辑序列化校验失败，已取消写入', 400)
+      }
+
+      for (let i = 0; i < beforeItems.length; i += 1) {
+        if (beforeItems[i].mistakeId !== afterItems[i].mistakeId) {
+          keyRemap.set(beforeItems[i].mistakeId, afterItems[i].mistakeId)
+        }
+      }
+
+      const afterTarget = afterItems[targetIdx]
+      updatedItem = {
+        mistakeId: afterTarget.mistakeId,
+        fingerprint: afterTarget.fingerprint,
+        date: afterTarget.date,
+        course: afterTarget.course,
+        courseCode: inferCourseCode(afterTarget.course, profile),
+        questionType: afterTarget.questionType,
+        topic: afterTarget.topic,
+        originalQuestion: afterTarget.originalQuestion,
+        myAnswer: afterTarget.myAnswer,
+        standardAnswer: afterTarget.standardAnswer,
+        reason: afterTarget.reason,
+        reviewCount: afterTarget.reviewCount,
+      }
+      return candidate
+    })
+
+    if (keyRemap.size > 0) {
+      await remapMistakesMeta(root, keyRemap)
+    }
+
+    const migratedFrom = updatedItem.mistakeId !== cleanId ? cleanId : null
+    return { mistake: updatedItem, migratedFrom }
+  })
+}
+
+/**
+ * 删除单条错题（v1.5.0）：按原始字节偏移精准移除目标行（逐字节保留 CRLF 与非表格内容），
+ * 校验可选 expectedFingerprint 防止重号漂移误删（P0-03），并在统一业务锁内清理/重映射元数据（P0-04）。
+ */
+export async function deleteMistake(root, profile, mistakeId, { expectedFingerprint = '' } = {}) {
+  const cleanId = typeof mistakeId === 'string' ? mistakeId.trim() : ''
+  if (!MISTAKE_ID_RE.test(cleanId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'mistakeId 格式无效', 400)
+  }
+  const cleanFp = typeof expectedFingerprint === 'string' ? expectedFingerprint.trim() : ''
+
+  const opLockPath = resolveSafePath(root, MISTAKES_OP_LOCK_REL_PATH)
+  const relFile = profile.paths?.mistakesFile || '03-真题与错题/错题本.md'
+  const filePath = assertSafeMarkdownTarget(root, relFile, '错题本文件')
+
+  return withFileLock(opLockPath, async () => {
+    const keyRemap = new Map()
+    let remainingCount = 0
+
+    await updateFileAtomic(filePath, (raw) => {
+      if (raw === null) {
+        throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${cleanId}`, 404)
+      }
+      const beforeItems = parseMistakesMarkdownWithLines(raw)
+      const targetIdx = beforeItems.findIndex((it) => it.mistakeId === cleanId)
+      if (targetIdx === -1) {
+        throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${cleanId}`, 404)
+      }
+      const target = beforeItems[targetIdx]
+      if (cleanFp && target.fingerprint !== cleanFp) {
+        throw new WorkbenchError('MISTAKE_CONFLICT', '错题内容已发生变化（可能已被其他操作修改或删除），请刷新后重试', 409)
+      }
+
+      const candidate = raw.slice(0, target.lineStart) + raw.slice(target.lineEnd)
+      const afterItems = parseMistakesMarkdownWithLines(candidate)
+      if (afterItems.length !== beforeItems.length - 1) {
+        throw new WorkbenchError('SERIALIZATION_MISMATCH', '错题删除序列化校验失败，已取消写入', 400)
+      }
+
+      const keptBefore = beforeItems.filter((_, i) => i !== targetIdx)
+      for (let i = 0; i < keptBefore.length; i += 1) {
+        if (keptBefore[i].mistakeId !== afterItems[i].mistakeId) {
+          keyRemap.set(keptBefore[i].mistakeId, afterItems[i].mistakeId)
+        }
+      }
+      remainingCount = afterItems.length
+      return candidate
+    })
+
+    await remapMistakesMeta(root, keyRemap, [cleanId])
+    return { deletedMistakeId: cleanId, remainingCount }
+  })
 }

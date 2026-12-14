@@ -4046,3 +4046,34 @@ EPERM: operation not permitted, mkdtemp
 **最终裁决：维持未提交状态，禁止发布 v1.4.0。**
 
 当前最严重的风险是 AI 输出能够阻塞整个宿主进程，以及用户误选配置文件即可覆盖现有学习方案。在这两项阻断问题和其余 P1 问题清零之前，依据 `AGENTS.md` §3.2，不满足 Git 提交准入条件。
+
+
+---
+
+# v1.5.0 独立审计报告与修复回执（模块 A 整套真题原卷库 + 模块 D 快捷键与无损编辑/删除）
+
+**审计来源**：Codex CLI 只读独立审计（完整报告存根见 `scratch/codex-v15-review.md`），检出 **P0 × 4、P1 × 10、P2 × 3**。
+
+## 全部问题修复清零清单
+
+- [x] **P0-01 `[已修复]` 背诵卡全量重建导致数据丢失**：`cards-store.js` 改为 `scanCardBlocksWithOffsets` 按原始字节偏移精准切片替换/移除目标卡片块，逐字节保留手写注释、空行、非标准段落与 CRLF；遇到重复题干卡片拒绝自动重写（`409 AMBIGUOUS_CARD`）。
+- [x] **P0-02 `[已修复]` SM-2 进度迁移并发丢失与静默删除**：`submitCardReview`、`updateCard`、`deleteCard` 统一走 `.workbench/cards-op.lock` 跨进程业务互斥锁；迁移时检测目标键残留并保留更高复习次数进度，绝不静默丢弃。
+- [x] **P0-03 `[已修复]` 错题重号 ID 漂移导致误删/误改**：`mistakes-store.js` 为每条错题生成内容指纹 `fingerprint`，`updateMistake`/`deleteMistake` 校验 `expectedFingerprint`（不匹配返回 `409 MISTAKE_CONFLICT`），前端编辑与删除自动透传。
+- [x] **P0-04 `[已修复]` 错题元数据迁移静默覆盖既有状态**：`updateMistake`、`deleteMistake`、`updateMistakeStatus` 统一走 `.workbench/mistakes-op.lock`；`remapMistakesMeta` 在锁内完整读改并安全合并目标键，绝不静默覆盖既有状态。
+- [x] **P1-01 `[已修复]` 80 题整卷全链路打通**：AI 拆卷上限升至 80 题，`/quiz/grade-subjective` 上限升至 30 题且前端自动按 15 题分批批改合并，`/quiz/import-mistakes` 放宽至 80 题。
+- [x] **P1-02 `[已修复]` 合法大卷请求体超 2 MB 限制**：`/quiz/complete`、`/quiz/export`、`/quiz/import-mistakes`、`/exam-papers/save` 请求体上限统一提升至 **6 MB**。
+- [x] **P1-03 `[已修复]` 真题 Schema 与 SPEC 对齐**：严格校验 `schemaVersion: 1`、拒绝 `score < 0.5`（杜绝 `0.1 -> 0`）、支持 `multi`/`judge`/`essay` 别名与 `keyPoints` 字段。
+- [x] **P1-04 `[已修复]` 客观题校验实际选项集合**：`deriveValidOptionLetters` 校验客观题答案字母必须真实存在于 `options` 中，越界直接拒绝（AI 解析异常项转简答并写入 `parseWarnings`）。
+- [x] **P1-05 `[已修复]` AI 解析防注入与平衡 JSON 提取**：提示词采用随机 nonce 分隔符隔离不可信原文；`extractFirstBalancedJson` 替代贪婪正则；输出完整 `parseWarnings` 供预览页展示。
+- [x] **P1-06 `[已修复]` A4 打印导出保留真题原序与大题分组**：`renderPrintableQuizHtml` 对 `source === 'exam_paper'` 按原始连续 `section` 分组并保留自定义大题标题与原题序。
+- [x] **P1-07 `[已修复]` JSON 预览严格校验与逐题编辑**：前端白名单构筑草稿（杜绝 `_needOverwrite` 注入），`needOverwrite` 独立状态管理，预览区支持逐题编辑题干/分值/答案。
+- [x] **P1-08 `[已修复]` 错题本逐字节保留 CRLF 与 `correctApproach` 别名**：按原始字节偏移替换/删除目标行，完整保留文件其他区域原始换行符；支持 `correctApproach` 字段别名。
+- [x] **P1-09 `[已修复]` 刷卡键盘快捷键防误触加固**：补齐 `e.isComposing`、`keyCode === 229`、`e.repeat`、`e.defaultPrevented`、`confirmDeleteCardId` 及按钮/链接/摘要交互控件焦点守卫。
+- [x] **P1-10 `[已修复]` 真题库过期请求防护**：引入 `listReqSeqRef`、`kbReqSeqRef`、`parseReqSeqRef`、`draftVersionRef`，切科目立即清空旧 `kbDocId`，取消或覆盖草稿后自动丢弃过期响应。
+- [x] **P2-01..P2-03 `[已修复]`**：读取/列表保留原 `updatedAt` 且校验文件名与 `paperId` 一致；`deleteExamPaper` 与保存共享文件锁；`quiz-history.json` 新增持久化 `paperStats` 避免 30 条淘汰导致原卷统计失真。
+
+## 最终准入状态
+
+- [x] P0（4/4）与 P1（10/10）及 P2（3/3）全部清零
+- [x] `npm run check && npm test` **59/59 全量通过**
+- [x] 纯净 DSH 沙盒实测通过（刷卡 `Space` 翻面快捷键、卡片/错题行内编辑与二次确认删除、真题 JSON 预览入库 + 整卷实考 + 清理删除，全程 0 控制台错误）

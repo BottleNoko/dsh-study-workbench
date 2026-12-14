@@ -251,3 +251,49 @@
 - [x] **M18.1 `npm run check && npm test` 全量通过（51/51）**
 - [x] **M18.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1（2 P0 + 10 P1 + 5 P2 全部清零）**
 - [x] **M18.3 独立纯净 DSH 沙盒实测（含启动自动直达首页、SVG 图表与可视化编辑，0 控制台错误）—— 待用户确认提交发布 `v1.4.0`**
+
+---
+
+# v1.5.0 任务清单（模块 A 整套真题原卷库 + 模块 D 刷卡快捷键与无损行内编辑/删除）
+
+## Milestone 19：整套真题原卷库核心引擎（模块 A）
+
+- [x] **M19.1 实现真题原卷存储与校验引擎（`src/core/exam-papers.js`）**
+  - 定义 `validateExamPaper`（严格校验 `paperId`、`title`、`courseCode`、`items[1..80]`、单行防注入与安全分值）。
+  - 实现 `.workbench/exam-papers/<paperId>.json` 原子读写：`listExamPapers`（自动聚合 `quiz-history.json` 的已刷次数/最近得分/最高得分）、`getExamPaper`、`saveExamPaper`、`deleteExamPaper`。
+  - 实现 `buildExamPaperParsePrompt` 与 `parseAiExamPaperDraft`（支持从知识库真题文档或粘贴纯文本解析，容错清理 Markdown 围栏并严格校验）。
+- [x] **M19.2 扩展 `src/core/quiz-engine.js` 支持 `source: 'exam_paper'`**
+  - 将真题原卷无损转为 `quiz-engine` 可作答试卷（携带 `sourcePaperId`、`durationMinutes`、原大题顺序与分值），历史记录落盘 `sourcePaperId`。
+- [x] **M19.3 编写 M19 单元测试并通过（`tests/exam-papers.test.mjs`）**
+
+---
+
+## Milestone 20：卡片与错题无损行内编辑与删除（模块 D 后端）
+
+- [x] **M20.1 扩展 `src/core/cards-store.js` 实现 `updateCard` 与 `deleteCard`**
+  - 锁内定位并无损重建目标卡片块，重解析校验不破坏其余卡片；
+  - 改题干导致 `cardId` 变更时自动无缝迁移 `state.json` 复习进度；删除时清理对应进度。
+- [x] **M20.2 扩展 `src/core/mistakes-store.js` 实现 `updateMistake` 与 `deleteMistake`**
+  - 锁内按 `lineIndex` 精准替换/移除表格行，逐字节保留非表格内容；
+  - 记录 ID 变更时无缝迁移 `mistakes-meta.json` 状态/复习次数/关联卡 ID；删除时清理覆盖元数据。
+- [x] **M20.3 编写 M20 单元测试并通过（`tests/edit-delete-v15.test.mjs`）**
+
+---
+
+## Milestone 21：v1.5.0 HTTP API 与前端体验升级
+
+- [x] **M21.1 接入 v1.5.0 HTTP API（`src/api/routes.js`）并更新 `package.json` 至 `1.5.0`**
+  - 新增 `/exam-papers`（`GET`/`POST`）、`/exam-papers/detail`（`GET`）、`/exam-papers/parse`（`POST`）、`/exam-papers/save`（`POST`）、`/exam-papers/delete`（`POST`）、`/cards/update`（`POST`）、`/cards/delete`（`POST`）、`/mistakes/update`（`POST`）、`/mistakes/delete`（`POST`），扩展 `POST /quiz/generate` 支持 `exam_paper`。
+- [x] **M21.2 升级前端 UI（`src/client.js`）**
+  - 「模拟测验」Tab 新增「📚 整套真题原卷库」：真题卷库列表（已刷次数/最近得分率/一键开考/导出 JSON/删除）、3 种导入方式（知识库文档解析 / 粘贴纯文本解析 / 导入标准 JSON + 去知识库上传 PDF/照片/扫描件快捷跳转）、解析后逐题预览微调再入库；
+  - 「卡片复习」Tab 新增防误触键盘快捷键（`Space` / `→` / `N` / `1-4` / `L` + 底部提示条），新增行内编辑表单与二次确认删除按钮；
+  - 「错题本」Tab 新增行内编辑表单与二次确认删除按钮。
+- [x] **M21.3 在 `tests/routes.test.mjs` 补充 v1.5.0 HTTP 端到端集成测试并通过**
+
+---
+
+## Milestone 22：v1.5.0 全量验证、Codex 独立审查与沙盒实测
+
+- [x] **M22.1 `npm run check && npm test` 全量通过（59/59）**
+- [x] **M22.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1（4 P0 + 10 P1 + 3 P2 全部清零）**
+- [x] **M22.3 独立纯净 DSH 沙盒实测（真题原卷导入开考、刷卡快捷键、卡片/错题行内编辑与删除，0 控制台错误）—— 待用户确认提交发布 `v1.5.0`**

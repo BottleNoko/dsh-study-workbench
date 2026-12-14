@@ -473,3 +473,116 @@ test('v1.4.0 HTTP API: AI 规划生成（不直接落盘）与 AI 阶段学习�
     await cleanup()
   }
 })
+
+test('v1.5.0 HTTP API: 真题原卷解析/入库/实考/统计 + 卡片与错题行内编辑与删除', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v15-routes-')
+  let nextReply = ''
+  const mockLlm = {
+    listProviders: async () => ['mock-account'],
+    listModels: async () => ['mock-flash'],
+    stream: async () => ({ text: nextReply, model: 'mock-flash' }),
+  }
+  const { ctx, call } = createMockDshContext()
+  ctx.get = (name) => (name === 'llm' ? mockLlm : null)
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    await call('POST', `${API_BASE}/profile/init`, { templateId: 'zhejiang-chinese-202704' })
+
+    // 1. 粘贴纯文本 AI 解析真题草案（不直接落盘）
+    nextReply = JSON.stringify({
+      title: '2024年4月美学真题',
+      year: '2024.04',
+      durationMinutes: 150,
+      items: [
+        { type: 'single', tag: '审美形态', score: 2, stem: '优美特征是？', options: ['A. 和谐静穆', 'B. 惊心动魄'], answer: 'A', explanation: '优美偏重和谐' },
+      ],
+    })
+    const parsed = await call('POST', `${API_BASE}/exam-papers/parse`, {
+      source: 'pasted_text',
+      courseCode: '00037',
+      rawText: '2024年4月美学真题：1. 优美特征是？A. 和谐静穆 B. 惊心动魄。答案：A。',
+    })
+    assert.equal(parsed.status, 200)
+    assert.equal(parsed.json.data.draftPaper.items.length, 1)
+
+    // 2. 确认入库 -> 列表可见 -> 启动原卷实考 -> 交卷 -> 列表聚合已刷次数与正确率
+    const saved = await call('POST', `${API_BASE}/exam-papers/save`, { paper: parsed.json.data.draftPaper })
+    assert.equal(saved.status, 201)
+    const paperId = saved.json.data.paper.paperId
+
+    const detail = await call('GET', `${API_BASE}/exam-papers/detail?paperId=${paperId}`)
+    assert.equal(detail.status, 200)
+
+    const gen = await call('POST', `${API_BASE}/quiz/generate`, { source: 'exam_paper', examPaperId: paperId })
+    assert.equal(gen.status, 200)
+    const quizPaper = gen.json.data.paper
+    assert.equal(quizPaper.sourcePaperId, paperId)
+
+    const comp = await call('POST', `${API_BASE}/quiz/complete`, {
+      attemptId: 'att_ep_1',
+      paper: quizPaper,
+      answers: { [quizPaper.items[0].id]: 'A' },
+      subjectiveGrades: {},
+      durationSec: 60,
+      date: '2026-12-14',
+    })
+    assert.equal(comp.status, 201)
+
+    const listed = await call('GET', `${API_BASE}/exam-papers?course=00037`)
+    assert.equal(listed.status, 200)
+    assert.equal(listed.json.data.items[0].attemptCount, 1)
+    assert.equal(listed.json.data.items[0].lastAccuracyPct, 100)
+
+    const delEp = await call('POST', `${API_BASE}/exam-papers/delete`, { paperId })
+    assert.equal(delEp.status, 200)
+
+    // 3. 卡片行内编辑与删除
+    const cRes = await call('POST', `${API_BASE}/cards/create`, {
+      courseCode: '00037',
+      tag: '旧标签',
+      question: '旧问题',
+      answer: '旧答案',
+    })
+    const cardId = cRes.json.data.card.cardId
+    const updCard = await call('POST', `${API_BASE}/cards/update`, {
+      courseCode: '00037',
+      cardId,
+      tag: '新标签',
+      question: '新问题',
+      answer: '新答案',
+    })
+    assert.equal(updCard.status, 200)
+    assert.equal(updCard.json.data.migratedFrom, cardId)
+    const delCard = await call('POST', `${API_BASE}/cards/delete`, {
+      courseCode: '00037',
+      cardId: updCard.json.data.card.cardId,
+    })
+    assert.equal(delCard.status, 200)
+    assert.equal(delCard.json.data.remainingCount, 0)
+
+    // 4. 错题行内编辑与删除
+    const mRes = await call('POST', `${API_BASE}/mistakes/create`, {
+      date: '2026-12-14',
+      course: '00037 美学',
+      topic: '旧考点',
+      standardAnswer: '旧采分点',
+    })
+    const mistakeId = mRes.json.data.mistake.mistakeId
+    const updMistake = await call('POST', `${API_BASE}/mistakes/update`, {
+      mistakeId,
+      topic: '新考点',
+      reason: '新原因',
+    })
+    assert.equal(updMistake.status, 200)
+    assert.equal(updMistake.json.data.mistake.topic, '新考点')
+    const delMistake = await call('POST', `${API_BASE}/mistakes/delete`, {
+      mistakeId: updMistake.json.data.mistake.mistakeId,
+    })
+    assert.equal(delMistake.status, 200)
+    assert.equal(delMistake.json.data.remainingCount, 0)
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})

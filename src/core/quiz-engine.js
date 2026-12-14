@@ -9,7 +9,7 @@ const MAX_HISTORY_SESSIONS = 30
 const MAX_STORED_ATTEMPTS = 50
 
 export const QUESTION_TYPES = new Set(['single', 'multiple', 'term', 'short'])
-export const QUIZ_SOURCES = new Set(['ai_course', 'ai_weakest', 'ai_kb', 'ai_exam_mimic', 'local_cards', 'local_mistakes'])
+export const QUIZ_SOURCES = new Set(['ai_course', 'ai_weakest', 'ai_kb', 'ai_exam_mimic', 'local_cards', 'local_mistakes', 'exam_paper'])
 
 export const QUESTION_TYPE_LABEL = Object.freeze({
   single: '单项选择题',
@@ -554,10 +554,14 @@ function validateHistoryDoc(parsed) {
   if (parsed.attempts !== undefined && (!parsed.attempts || typeof parsed.attempts !== 'object' || Array.isArray(parsed.attempts))) {
     throw new WorkbenchError('QUIZ_HISTORY_CORRUPTED', 'quiz-history.json attempts 结构异常，已拒绝覆盖', 409)
   }
+  if (parsed.paperStats !== undefined && (!parsed.paperStats || typeof parsed.paperStats !== 'object' || Array.isArray(parsed.paperStats))) {
+    throw new WorkbenchError('QUIZ_HISTORY_CORRUPTED', 'quiz-history.json paperStats 结构异常，已拒绝覆盖', 409)
+  }
   return {
     schemaVersion: 1,
     sessions: parsed.sessions,
     attempts: parsed.attempts || {},
+    paperStats: parsed.paperStats || {},
   }
 }
 
@@ -565,7 +569,7 @@ export async function readQuizHistory(root) {
   const filePath = resolveSafePath(root, QUIZ_HISTORY_REL_PATH)
   const data = await readJsonIfExists(filePath)
   if (data === null) {
-    return { schemaVersion: 1, sessions: [], attempts: {} }
+    return { schemaVersion: 1, sessions: [], attempts: {}, paperStats: {} }
   }
   return validateHistoryDoc(data)
 }
@@ -576,8 +580,24 @@ export async function appendQuizHistory(root, session, attemptRecord = null) {
   await updateFileAtomic(filePath, (raw) => {
     const doc = raw !== null
       ? validateHistoryDoc(JSON.parse(raw))
-      : { schemaVersion: 1, sessions: [], attempts: {} }
+      : { schemaVersion: 1, sessions: [], attempts: {}, paperStats: {} }
     doc.sessions = [session, ...doc.sessions].slice(0, MAX_HISTORY_SESSIONS)
+    if (session && session.source === 'exam_paper' && typeof session.sourcePaperId === 'string' && session.sourcePaperId) {
+      const pid = session.sourcePaperId
+      const acc = typeof session.accuracyPct === 'number' && Number.isFinite(session.accuracyPct) ? session.accuracyPct : null
+      const prev = Object.hasOwn(doc.paperStats, pid) ? doc.paperStats[pid] : {
+        attemptCount: 0,
+        lastAccuracyPct: null,
+        bestAccuracyPct: null,
+        lastAttemptDate: null,
+      }
+      doc.paperStats[pid] = {
+        attemptCount: Number(prev.attemptCount || 0) + 1,
+        lastAccuracyPct: acc !== null ? acc : prev.lastAccuracyPct,
+        bestAccuracyPct: acc !== null && (prev.bestAccuracyPct === null || acc > prev.bestAccuracyPct) ? acc : prev.bestAccuracyPct,
+        lastAttemptDate: typeof session.date === 'string' ? session.date : prev.lastAttemptDate,
+      }
+    }
     if (attemptRecord && attemptRecord.attemptId) {
       doc.attempts[attemptRecord.attemptId] = attemptRecord.result
       const keys = Object.keys(doc.attempts)
@@ -643,18 +663,39 @@ export function renderPrintableQuizHtml({
   }
 
   const grouped = []
-  for (const type of sectionOrder) {
-    const list = paper.items.filter((it) => it.type === type)
-    if (list.length > 0) {
-      const scores = list.map((it) => roundHalfScore(it.score === undefined ? DEFAULT_QUESTION_SCORE[type] : Number(it.score)))
-      const uniformScore = scores.every((s) => s === scores[0]) ? scores[0] : null
-      grouped.push({
-        type,
-        label: QUESTION_TYPE_LABEL[type],
-        items: list,
-        uniformScore,
-        subtotal: roundHalfScore(scores.reduce((a, b) => a + b, 0)),
-      })
+  if (paper.source === 'exam_paper') {
+    // P1-06: 整套真题原卷按原始连续 section 分组，完整保留原题顺序、大题标题与分值
+    for (const it of paper.items) {
+      const secLabel = typeof it.section === 'string' && it.section.trim()
+        ? it.section.trim()
+        : QUESTION_TYPE_LABEL[it.type]
+      const last = grouped[grouped.length - 1]
+      if (last && last.label === secLabel) {
+        last.items.push(it)
+      } else {
+        grouped.push({ type: it.type, label: secLabel, items: [it], uniformScore: null, subtotal: 0, customTitle: true })
+      }
+    }
+    for (const g of grouped) {
+      const scores = g.items.map((it) => roundHalfScore(it.score === undefined ? DEFAULT_QUESTION_SCORE[it.type] : Number(it.score)))
+      g.uniformScore = scores.every((s) => s === scores[0]) ? scores[0] : null
+      g.subtotal = roundHalfScore(scores.reduce((a, b) => a + b, 0))
+    }
+  } else {
+    for (const type of sectionOrder) {
+      const list = paper.items.filter((it) => it.type === type)
+      if (list.length > 0) {
+        const scores = list.map((it) => roundHalfScore(it.score === undefined ? DEFAULT_QUESTION_SCORE[type] : Number(it.score)))
+        const uniformScore = scores.every((s) => s === scores[0]) ? scores[0] : null
+        grouped.push({
+          type,
+          label: QUESTION_TYPE_LABEL[type],
+          items: list,
+          uniformScore,
+          subtotal: roundHalfScore(scores.reduce((a, b) => a + b, 0)),
+          customTitle: false,
+        })
+      }
     }
   }
   const totalScore = roundHalfScore(grouped.reduce((s, g) => s + g.subtotal, 0))
@@ -673,7 +714,10 @@ export function renderPrintableQuizHtml({
       const scoreDesc = g.uniformScore !== null
         ? `本大题共 ${g.items.length} 小题，每小题 ${escapeHtml(g.uniformScore)} 分，共 ${escapeHtml(g.subtotal)} 分`
         : `本大题共 ${g.items.length} 小题，共 ${escapeHtml(g.subtotal)} 分`
-      const header = `<div class="sec-title">${cnNums[sIdx] || sIdx + 1}、${escapeHtml(g.label)}（${scoreDesc}）</div>`
+      const titlePrefix = g.customTitle && /^[一二三四五六七八九十\d]+[、.．]/.test(g.label)
+        ? escapeHtml(g.label)
+        : `${cnNums[sIdx] || sIdx + 1}、${escapeHtml(g.label)}`
+      const header = `<div class="sec-title">${titlePrefix}（${scoreDesc}）</div>`
       const qsHtml = g.items
         .map((it) => {
           globalIndex += 1

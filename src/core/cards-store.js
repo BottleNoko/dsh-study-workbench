@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { readJsonIfExists, updateFileAtomic } from './atomic-fs.js'
+import { readJsonIfExists, updateFileAtomic, withFileLock } from './atomic-fs.js'
 import { reviewCardFsrs } from './fsrs.js'
 import { assertStrictDate, formatLocalDate } from './schedule.js'
 import { initialCardState, isCardDue, reviewCard, sanitizeCardState, sortDueCards } from './sm2.js'
 import { assertSafeMarkdownTarget, resolveSafePath, WorkbenchError } from './workspace.js'
 
 export const SM2_STATE_REL_PATH = '.workbench/sm2-state.json'
+const CARDS_OP_LOCK_REL_PATH = '.workbench/cards-op.lock'
 const CARD_ID_RE = /^[a-f0-9]{16}$/
 const RESERVED_LINE_RE = /^(\\|Q\s*[:：]|##\s|#\s)/
 
@@ -207,26 +208,29 @@ export async function submitCardReview(root, profile, cardId, quality, todayStr 
     throw new WorkbenchError('INVALID_QUALITY', 'SM-2 评分必须为 0..5 的整数', 400)
   }
 
-  const { cards } = await loadAllCards(root, profile, todayStr)
-  if (!cards.some((c) => c.cardId === cardId)) {
-    throw new WorkbenchError('CARD_NOT_FOUND', `未找到背诵卡: ${cardId}`, 404)
-  }
+  const opLockPath = resolveSafePath(root, CARDS_OP_LOCK_REL_PATH)
+  return withFileLock(opLockPath, async () => {
+    const { cards } = await loadAllCards(root, profile, todayStr)
+    if (!cards.some((c) => c.cardId === cardId)) {
+      throw new WorkbenchError('CARD_NOT_FOUND', `未找到背诵卡: ${cardId}`, 404)
+    }
 
-  const engine = profile.reviewEngine === 'fsrs' ? 'fsrs' : 'sm2'
-  const filePath = resolveSafePath(root, SM2_STATE_REL_PATH)
-  let updated = null
-  await updateFileAtomic(filePath, (raw) => {
-    const parsed = raw ? JSON.parse(raw) : { schemaVersion: 1, cards: {} }
-    const cardsMap = parsed && typeof parsed.cards === 'object' && !Array.isArray(parsed.cards) ? parsed.cards : {}
-    const prev = Object.hasOwn(cardsMap, cardId) ? cardsMap[cardId] : null
-    const next = engine === 'fsrs'
-      ? reviewCardFsrs(prev, quality, todayStr)
-      : reviewCard(prev, quality, todayStr)
-    cardsMap[cardId] = next
-    updated = next
-    return `${JSON.stringify({ schemaVersion: 1, cards: cardsMap }, null, 2)}\n`
+    const engine = profile.reviewEngine === 'fsrs' ? 'fsrs' : 'sm2'
+    const filePath = resolveSafePath(root, SM2_STATE_REL_PATH)
+    let updated = null
+    await updateFileAtomic(filePath, (raw) => {
+      const parsed = raw ? JSON.parse(raw) : { schemaVersion: 1, cards: {} }
+      const cardsMap = parsed && typeof parsed.cards === 'object' && !Array.isArray(parsed.cards) ? parsed.cards : {}
+      const prev = Object.hasOwn(cardsMap, cardId) ? cardsMap[cardId] : null
+      const next = engine === 'fsrs'
+        ? reviewCardFsrs(prev, quality, todayStr)
+        : reviewCard(prev, quality, todayStr)
+      cardsMap[cardId] = next
+      updated = next
+      return `${JSON.stringify({ schemaVersion: 1, cards: cardsMap }, null, 2)}\n`
+    })
+    return { cardId, engine, sm2: updated }
   })
-  return { cardId, engine, sm2: updated }
 }
 
 /**
@@ -374,4 +378,294 @@ export async function batchCreateCards(root, profile, input) {
   })
 
   return { addedCount: added.length, skippedCount: skipped, cards: added }
+}
+
+/**
+ * 按原始字节偏移扫描所有卡片块（不丢失任何手写注释、空行、CRLF 或重复题干卡片，解决 P0-01）。
+ */
+function scanCardBlocksWithOffsets(raw, courseCode, courseName = '') {
+  const src = String(raw || '')
+  const eol = src.includes('\r\n') ? '\r\n' : '\n'
+  const lineInfos = []
+  let pos = 0
+  while (pos < src.length) {
+    let end = pos
+    while (end < src.length && src[end] !== '\n' && src[end] !== '\r') end += 1
+    let eolLen = 0
+    if (src[end] === '\r' && src[end + 1] === '\n') eolLen = 2
+    else if (src[end] === '\n' || src[end] === '\r') eolLen = 1
+    lineInfos.push({
+      text: src.slice(pos, end),
+      start: pos,
+      end: end + eolLen,
+      contentEnd: end,
+      eol: src.slice(end, end + eolLen),
+    })
+    pos = end + eolLen
+  }
+
+  const blocks = []
+  let currentTag = '未分类'
+  let active = null
+
+  const flush = (endOffset, nextIsCardUnderSameHeading = false) => {
+    if (!active) return
+    const question = active.qText.trim()
+    const answer = active.aLines
+      .map((line, idx) => decodeCardAnswerLine(line, idx === 0))
+      .join('\n')
+      .trim()
+    if (question) {
+      blocks.push({
+        cardId: computeCardId(courseCode, question),
+        courseCode,
+        courseName,
+        tag: active.tag,
+        question,
+        answer,
+        startOffset: active.startOffset,
+        endOffset,
+        lastContentEnd: active.lastContentEnd,
+        nextIsCardUnderSameHeading,
+      })
+    }
+    active = null
+  }
+
+  for (let i = 0; i < lineInfos.length; i += 1) {
+    const li = lineInfos[i]
+    const headingMatch = li.text.match(/^##\s+(.+?)\s*$/)
+    if (headingMatch) {
+      flush(li.start, false)
+      currentTag = headingMatch[1].trim() || '未分类'
+      continue
+    }
+
+    const qMatch = li.text.match(/^Q\s*[:：]\s*(.*)$/)
+    if (qMatch) {
+      flush(li.start, true)
+      active = {
+        tag: currentTag,
+        qText: qMatch[1],
+        aLines: [],
+        startOffset: li.start,
+        lastContentEnd: li.end,
+      }
+      continue
+    }
+
+    const aMatch = li.text.match(/^A\s*[:：]\s*(.*)$/)
+    if (aMatch && active !== null && active.aLines.length === 0) {
+      active.aLines.push(aMatch[1])
+      active.lastContentEnd = li.end
+      continue
+    }
+
+    if (active !== null && active.aLines.length > 0) {
+      if (li.text.startsWith('# ')) {
+        flush(li.start, false)
+      } else {
+        active.aLines.push(li.text)
+        if (li.text.trim() !== '') {
+          active.lastContentEnd = li.end
+        }
+      }
+    }
+  }
+  flush(src.length, false)
+  return { blocks, eol }
+}
+
+async function migrateOrDeleteCardSm2State(root, oldCardId, newCardId = null) {
+  const statePath = resolveSafePath(root, SM2_STATE_REL_PATH)
+  await updateFileAtomic(statePath, (raw) => {
+    const parsed = raw ? JSON.parse(raw) : { schemaVersion: 1, cards: {} }
+    const cardsMap = parsed && typeof parsed.cards === 'object' && !Array.isArray(parsed.cards) ? parsed.cards : {}
+    if (!Object.hasOwn(cardsMap, oldCardId)) {
+      return raw !== null ? raw : `${JSON.stringify({ schemaVersion: 1, cards: cardsMap }, null, 2)}\n`
+    }
+    if (newCardId && newCardId !== oldCardId) {
+      if (Object.hasOwn(cardsMap, newCardId)) {
+        // 目标已有进度时保留复习次数更丰富的一份，绝不静默丢弃用户历史进度（P0-02）
+        const oldRep = Number(cardsMap[oldCardId]?.repetitions || 0)
+        const newRep = Number(cardsMap[newCardId]?.repetitions || 0)
+        if (oldRep >= newRep) {
+          cardsMap[newCardId] = cardsMap[oldCardId]
+        }
+      } else {
+        cardsMap[newCardId] = cardsMap[oldCardId]
+      }
+    }
+    delete cardsMap[oldCardId]
+    return `${JSON.stringify({ schemaVersion: 1, cards: cardsMap }, null, 2)}\n`
+  })
+}
+
+/**
+ * 行内编辑单张背诵卡（v1.5.0）：按原始字节区间精准替换目标卡片块（绝不破坏手写注释/CRLF/非标准区块），
+ * 在统一业务锁内原子迁移 SM-2/FSRS 进度（解决 P0-01、P0-02）。
+ */
+export async function updateCard(root, profile, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new WorkbenchError('INVALID_INPUT', '编辑参数必须为对象', 400)
+  }
+  const cardId = typeof input.cardId === 'string' ? input.cardId.trim() : ''
+  if (!CARD_ID_RE.test(cardId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'cardId 格式无效', 400)
+  }
+  const courseCode = typeof input.courseCode === 'string' ? input.courseCode.trim() : ''
+  if (!courseCode) {
+    throw new WorkbenchError('INVALID_INPUT', '必须提供 courseCode', 400)
+  }
+  const course = (profile.courses || []).find((c) => c.code === courseCode)
+  if (!course || !course.cardsFile) {
+    throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目 ${courseCode} 或未配置 cardsFile`, 404)
+  }
+
+  if (input.tag !== undefined && typeof input.tag !== 'string') {
+    throw new WorkbenchError('INVALID_INPUT', 'tag 必须为字符串', 400)
+  }
+  if (input.question !== undefined && typeof input.question !== 'string') {
+    throw new WorkbenchError('INVALID_INPUT', 'question 必须为字符串', 400)
+  }
+  if (input.answer !== undefined && typeof input.answer !== 'string') {
+    throw new WorkbenchError('INVALID_INPUT', 'answer 必须为字符串', 400)
+  }
+
+  const opLockPath = resolveSafePath(root, CARDS_OP_LOCK_REL_PATH)
+  const filePath = assertSafeMarkdownTarget(root, course.cardsFile, `课程 ${course.code} 背诵卡文件`)
+
+  return withFileLock(opLockPath, async () => {
+    let updatedCard = null
+
+    await updateFileAtomic(filePath, (raw) => {
+      if (raw === null) {
+        throw new WorkbenchError('CARD_NOT_FOUND', `未找到背诵卡: ${cardId}`, 404)
+      }
+      const { blocks, eol } = scanCardBlocksWithOffsets(raw, course.code, course.name)
+      const matches = blocks.filter((b) => b.cardId === cardId)
+      if (matches.length === 0) {
+        throw new WorkbenchError('CARD_NOT_FOUND', `未找到背诵卡: ${cardId}`, 404)
+      }
+      if (matches.length > 1) {
+        throw new WorkbenchError('AMBIGUOUS_CARD', '文件中存在多张相同题干的重复卡片，为防止数据丢失已拒绝自动重写，请先手动整理原文件', 409)
+      }
+      const target = matches[0]
+
+      const nextTag = input.tag !== undefined
+        ? input.tag.trim().replace(/[\r\n]+/g, ' ') || '未分类'
+        : target.tag
+      const nextQuestion = input.question !== undefined
+        ? input.question.trim().replace(/[\r\n]+/g, ' ')
+        : target.question
+      const nextAnswer = input.answer !== undefined
+        ? input.answer.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+        : target.answer
+
+      if (!nextQuestion || nextQuestion.length > 4000) {
+        throw new WorkbenchError('INVALID_INPUT', '问题不能为空且不能超过 4000 字', 400)
+      }
+      if (!nextAnswer || nextAnswer.length > 8000) {
+        throw new WorkbenchError('INVALID_INPUT', '答案不能为空且不能超过 8000 字', 400)
+      }
+      if (nextTag.length > 200) {
+        throw new WorkbenchError('INVALID_INPUT', '标签不能超过 200 字', 400)
+      }
+
+      const nextCardId = computeCardId(course.code, nextQuestion)
+      if (nextCardId !== cardId && blocks.some((b) => b.cardId === nextCardId)) {
+        throw new WorkbenchError('DUPLICATE_CARD', '该科目已存在相同问题的背诵卡', 409)
+      }
+
+      const encodedAnswer = encodeCardAnswer(nextAnswer).replace(/\n/g, eol)
+      const tagChanged = nextTag !== target.tag
+      const parts = []
+      if (tagChanged) {
+        parts.push(`## ${nextTag}`)
+      }
+      parts.push(`Q: ${nextQuestion}`)
+      parts.push(`A: ${encodedAnswer}`)
+      let replacement = `${parts.join(eol)}${eol}`
+
+      // 保留原有块尾部空行；若改了标签且紧随其后还有沿用旧标签的卡片，则补回旧标题避免污染后续卡片标签
+      const trailingGap = raw.slice(target.lastContentEnd, target.endOffset)
+      if (tagChanged && target.nextIsCardUnderSameHeading) {
+        replacement += `${eol}## ${target.tag}${eol}`
+      } else if (trailingGap) {
+        replacement += trailingGap
+      }
+
+      const candidate = raw.slice(0, target.startOffset) + replacement + raw.slice(target.endOffset)
+      const beforeUnique = parseCardsMarkdown(raw, course.code, course.name)
+      const reparsed = parseCardsMarkdown(candidate, course.code, course.name)
+      if (reparsed.length !== beforeUnique.length) {
+        throw new WorkbenchError('SERIALIZATION_MISMATCH', '卡片编辑序列化往返校验失败，已取消写入', 400)
+      }
+      const verified = reparsed.find((c) => c.cardId === nextCardId)
+      if (!verified || verified.question !== nextQuestion || verified.answer !== nextAnswer || verified.tag !== nextTag) {
+        throw new WorkbenchError('SERIALIZATION_MISMATCH', '卡片编辑往返内容不一致，已取消写入', 400)
+      }
+      updatedCard = verified
+      return candidate
+    })
+
+    const migratedFrom = updatedCard.cardId !== cardId ? cardId : null
+    if (migratedFrom) {
+      await migrateOrDeleteCardSm2State(root, cardId, updatedCard.cardId)
+    }
+
+    return { card: updatedCard, migratedFrom }
+  })
+}
+
+/**
+ * 删除单张背诵卡（v1.5.0）：按原始字节区间精准移除目标卡片块，逐字节保留手写注释/CRLF，
+ * 并在统一业务锁内清理关联 SM-2/FSRS 进度（解决 P0-01、P0-02）。
+ */
+export async function deleteCard(root, profile, { courseCode, cardId }) {
+  const cleanId = typeof cardId === 'string' ? cardId.trim() : ''
+  if (!CARD_ID_RE.test(cleanId)) {
+    throw new WorkbenchError('INVALID_INPUT', 'cardId 格式无效', 400)
+  }
+  const cleanCourse = typeof courseCode === 'string' ? courseCode.trim() : ''
+  if (!cleanCourse) {
+    throw new WorkbenchError('INVALID_INPUT', '必须提供 courseCode', 400)
+  }
+  const course = (profile.courses || []).find((c) => c.code === cleanCourse)
+  if (!course || !course.cardsFile) {
+    throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目 ${cleanCourse} 或未配置 cardsFile`, 404)
+  }
+
+  const opLockPath = resolveSafePath(root, CARDS_OP_LOCK_REL_PATH)
+  const filePath = assertSafeMarkdownTarget(root, course.cardsFile, `课程 ${course.code} 背诵卡文件`)
+
+  return withFileLock(opLockPath, async () => {
+    let remainingCount = 0
+
+    await updateFileAtomic(filePath, (raw) => {
+      if (raw === null) {
+        throw new WorkbenchError('CARD_NOT_FOUND', `未找到背诵卡: ${cleanId}`, 404)
+      }
+      const { blocks } = scanCardBlocksWithOffsets(raw, course.code, course.name)
+      const matches = blocks.filter((b) => b.cardId === cleanId)
+      if (matches.length === 0) {
+        throw new WorkbenchError('CARD_NOT_FOUND', `未找到背诵卡: ${cleanId}`, 404)
+      }
+      if (matches.length > 1) {
+        throw new WorkbenchError('AMBIGUOUS_CARD', '文件中存在多张相同题干的重复卡片，为防止误删已拒绝自动删除', 409)
+      }
+      const target = matches[0]
+      const candidate = raw.slice(0, target.startOffset) + raw.slice(target.endOffset)
+      const beforeUnique = parseCardsMarkdown(raw, course.code, course.name)
+      const reparsed = parseCardsMarkdown(candidate, course.code, course.name)
+      if (reparsed.length !== beforeUnique.length - 1) {
+        throw new WorkbenchError('SERIALIZATION_MISMATCH', '卡片删除序列化往返校验失败，已取消写入', 400)
+      }
+      remainingCount = reparsed.length
+      return candidate
+    })
+
+    await migrateOrDeleteCardSm2State(root, cleanId, null)
+    return { deletedCardId: cleanId, remainingCount }
+  })
 }

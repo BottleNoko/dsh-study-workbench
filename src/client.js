@@ -441,11 +441,69 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function pickZhVoice() {
+    const TTS_VOICE_KEY = 'zikao-workbench:tts-voice'
+    const NOVELTY_VOICE_RE = /\b(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley|Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox)\b/i
+
+    function loadSavedTtsVoice() {
+      try {
+        return window.localStorage.getItem(TTS_VOICE_KEY) || ''
+      } catch {
+        return ''
+      }
+    }
+
+    function saveTtsVoice(voiceURI) {
+      try {
+        if (!voiceURI) window.localStorage.removeItem(TTS_VOICE_KEY)
+        else window.localStorage.setItem(TTS_VOICE_KEY, String(voiceURI))
+      } catch {
+        // ignore
+      }
+    }
+
+    function scoreZhVoice(v) {
+      const name = String(v?.name || '')
+      const lang = String(v?.lang || '')
+      if (!/^zh/i.test(lang)) return -1000
+      let score = /^zh[-_]CN/i.test(lang) ? 50 : 20
+      if (NOVELTY_VOICE_RE.test(name)) score -= 200
+      if (/Natural|Neural/i.test(name)) score += 140
+      if (/Xiaoxiao|Yunxi|Xiaoyi|Yunjian|Yunyang/i.test(name)) score += 90
+      if (/Premium|Enhanced|Siri/i.test(name)) score += 100
+      if (/Google/i.test(name)) score += 70
+      if (/Yaoyao|Kangkang|Tingting|Meijia|Sinji|Li-Mu|Yu-shu/i.test(name)) score += 35
+      if (/Huihui/i.test(name)) score += 15
+      return score
+    }
+
+    function getTtsPlatformTip() {
+      const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : ''
+      const plat = typeof navigator !== 'undefined' ? String(navigator.platform || '') : ''
+      if (/Mac/i.test(plat) || /Macintosh|Mac OS X/i.test(ua)) {
+        return 'Mac 音色优化：前往「系统设置 → 辅助功能 → 朗读内容 → 系统声音 → 管理声音 → 中文」免费下载 Tingting（优化）或 Siri 语音包，刷新页面即自动优选。'
+      }
+      if (/Win/i.test(plat) || /Windows/i.test(ua)) {
+        return 'Windows 真人音色推荐：用 Microsoft Edge 打开本页即可免费自动启用 Xiaoxiao / Yunxi 神经网络真人音色；或在 Windows「设置 → 时间和语言 → 语音」中安装中文自然语音包。'
+      }
+      return '音色优化：推荐使用 Microsoft Edge（自带免费中文神经网络真人音色）或 Chrome 浏览器打开以获得更自然的人声。'
+    }
+
+    function getZhVoices() {
+      return getAvailableVoices()
+        .filter((v) => /^zh/i.test(String(v?.lang || '')) && !NOVELTY_VOICE_RE.test(String(v?.name || '')))
+        .sort((a, b) => scoreZhVoice(b) - scoreZhVoice(a))
+    }
+
+    function pickZhVoice(preferredUri = '') {
       const voices = getAvailableVoices()
+      const saved = preferredUri || loadSavedTtsVoice()
+      if (saved) {
+        const matched = voices.find((v) => v.voiceURI === saved || v.name === saved)
+        if (matched) return matched
+      }
+      const zhRanked = getZhVoices()
+      if (zhRanked.length > 0) return zhRanked[0]
       return (
-        voices.find((v) => v.localService && /^zh[-_]CN/i.test(v.lang)) ||
-        voices.find((v) => v.localService && /^zh/i.test(v.lang)) ||
         voices.find((v) => /^zh[-_]CN/i.test(v.lang)) ||
         voices.find((v) => /^zh/i.test(v.lang)) ||
         voices.find((v) => v.localService) ||
@@ -455,13 +513,18 @@ window.__ModuleLoader__.load({
     }
 
     function useTtsAvailable() {
+      const [voices, setVoices] = useState(() => getZhVoices())
       const [available, setAvailable] = useState(() => getAvailableVoices().length > 0)
       useEffect(() => {
         if (!isTtsSupported()) {
           setAvailable(false)
+          setVoices([])
           return
         }
-        const refresh = () => setAvailable(getAvailableVoices().length > 0)
+        const refresh = () => {
+          setAvailable(getAvailableVoices().length > 0)
+          setVoices(getZhVoices())
+        }
         refresh()
         const synth = window.speechSynthesis
         if (typeof synth.addEventListener === 'function') {
@@ -474,7 +537,7 @@ window.__ModuleLoader__.load({
           if (synth.onvoiceschanged === refresh) synth.onvoiceschanged = prevHandler || null
         }
       }, [])
-      return available
+      return { available, zhVoices: voices }
     }
 
     function stopSpeech() {
@@ -652,9 +715,13 @@ window.__ModuleLoader__.load({
       const [ttsSpeaking, setTtsSpeaking] = useState(false)
       const [autoListen, setAutoListen] = useState(false)
       const [sessionReviewedIds, setSessionReviewedIds] = useState([])
+      const [editingCard, setEditingCard] = useState(null)
+      const [confirmDeleteCardId, setConfirmDeleteCardId] = useState('')
       const autoTimerRef = useRef(null)
       const queueReqSeqRef = useRef(0)
-      const ttsSupported = useTtsAvailable()
+      const { available: ttsSupported, zhVoices } = useTtsAvailable()
+      const [ttsVoiceUri, setTtsVoiceUri] = useState(() => loadSavedTtsVoice())
+      const [showVoiceTip, setShowVoiceTip] = useState(false)
 
       useEffect(() => {
         if (!initialFilter || !initialFilter.seq) return
@@ -781,6 +848,120 @@ window.__ModuleLoader__.load({
           setSubmitting(false)
         }
       }
+
+      async function handleSaveEditCard(e) {
+        e.preventDefault()
+        if (!editingCard || submitting) return
+        if (!editingCard.question.trim() || !editingCard.answer.trim()) {
+          onNotify('问题与答案不能为空')
+          return
+        }
+        setSubmitting(true)
+        try {
+          const res = await apiFetch('/cards/update', {
+            method: 'POST',
+            body: JSON.stringify({
+              courseCode: editingCard.courseCode,
+              cardId: editingCard.cardId,
+              tag: editingCard.tag.trim() || '未分类',
+              question: editingCard.question.trim(),
+              answer: editingCard.answer.trim(),
+            }),
+          })
+          setEditingCard(null)
+          onNotify(res.migratedFrom ? '卡片已保存，复习进度已自动迁移' : '卡片已保存并同步至 背诵卡.md')
+          emitWorkbenchUpdated()
+          await fetchQueue()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`保存卡片失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      async function handleDeleteCard(card) {
+        if (!card || submitting) return
+        stopCardSpeech()
+        setSubmitting(true)
+        try {
+          await apiFetch('/cards/delete', {
+            method: 'POST',
+            body: JSON.stringify({ courseCode: card.courseCode, cardId: card.cardId }),
+          })
+          setConfirmDeleteCardId('')
+          setEditingCard(null)
+          onNotify('已删除该背诵卡并同步更新 背诵卡.md')
+          emitWorkbenchUpdated()
+          await fetchQueue()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`删除卡片失败：${err.message}`)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      useEffect(() => {
+        if (!current) {
+          setEditingCard(null)
+          setConfirmDeleteCardId('')
+        } else {
+          setConfirmDeleteCardId('')
+        }
+      }, [current?.cardId])
+
+      useEffect(() => {
+        function onKeyDown(e) {
+          if (!current || editingCard || confirmDeleteCardId || showCreate || showBatch || submitting) return
+          if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return
+          if (e.ctrlKey || e.metaKey || e.altKey) return
+          const target = e.target
+          const tag = target && target.tagName ? target.tagName.toUpperCase() : ''
+          if (
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            tag === 'BUTTON' ||
+            tag === 'A' ||
+            tag === 'SUMMARY' ||
+            target?.isContentEditable ||
+            (typeof target?.closest === 'function' && target.closest('button, a, summary, input, textarea, select, [contenteditable="true"]'))
+          ) {
+            return
+          }
+
+          if (e.code === 'Space') {
+            e.preventDefault()
+            if (!allRevealed) {
+              setRevealedCount(answerPoints.length)
+            }
+            return
+          }
+          if (e.code === 'ArrowRight' || e.code === 'KeyN') {
+            if (!allRevealed) {
+              e.preventDefault()
+              setRevealedCount((c) => Math.min(answerPoints.length, c + 1))
+            }
+            return
+          }
+          if (e.code === 'KeyL' && ttsSupported) {
+            e.preventDefault()
+            if (ttsSpeaking) stopCardSpeech()
+            else handleSpeakPart(revealedCount > 0 ? current.answer : current.question)
+            return
+          }
+          if (allRevealed) {
+            const ratingMap = { Digit1: 1, Digit2: 3, Digit3: 4, Digit4: 5 }
+            if (Object.hasOwn(ratingMap, e.code)) {
+              e.preventDefault()
+              handleRate(ratingMap[e.code])
+            }
+          }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [current, editingCard, confirmDeleteCardId, showCreate, showBatch, submitting, allRevealed, answerPoints.length, revealedCount, ttsSupported, ttsSpeaking, stopCardSpeech])
 
       async function saveNewCard(keepOpen) {
         if (!newCourse || !newQ.trim() || !newA.trim()) return
@@ -1072,8 +1253,113 @@ window.__ModuleLoader__.load({
                             : `SM-2 · 复习 ${current.sm2.repetitions} 次 · EF ${current.sm2.easeFactor}`,
                       ),
                     ),
-                    h('span', { className: 'zw-sub' }, `队列剩余 ${visibleItems.length} 张`),
+                    h(
+                      'div',
+                      { className: 'zw-row' },
+                      h('span', { className: 'zw-sub' }, `队列剩余 ${visibleItems.length} 张`),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'zw-btn',
+                          style: { padding: '4px 10px', fontSize: 12 },
+                          onClick: () =>
+                            setEditingCard(
+                              editingCard?.cardId === current.cardId
+                                ? null
+                                : {
+                                    cardId: current.cardId,
+                                    courseCode: current.courseCode,
+                                    tag: current.tag || '',
+                                    question: current.question || '',
+                                    answer: current.answer || '',
+                                  },
+                            ),
+                        },
+                        editingCard?.cardId === current.cardId ? '取消编辑' : '✏️ 编辑',
+                      ),
+                      confirmDeleteCardId === current.cardId
+                        ? h(
+                            'div',
+                            { className: 'zw-row', style: { gap: 4 } },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'zw-btn zw-btn-danger',
+                                style: { padding: '4px 10px', fontSize: 12 },
+                                disabled: submitting,
+                                onClick: () => handleDeleteCard(current),
+                              },
+                              '确认删除',
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'zw-btn',
+                                style: { padding: '4px 8px', fontSize: 12 },
+                                onClick: () => setConfirmDeleteCardId(''),
+                              },
+                              '取消',
+                            ),
+                          )
+                        : h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'zw-btn',
+                              style: { padding: '4px 10px', fontSize: 12 },
+                              onClick: () => setConfirmDeleteCardId(current.cardId),
+                            },
+                            '🗑 删除',
+                          ),
+                    ),
                   ),
+                  editingCard?.cardId === current.cardId
+                    ? h(
+                        'form',
+                        {
+                          onSubmit: handleSaveEditCard,
+                          style: {
+                            marginTop: 12,
+                            marginBottom: 14,
+                            padding: 12,
+                            borderRadius: 10,
+                            border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.25))',
+                          },
+                        },
+                        h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 8 } }, '行内编辑卡片（改题干将自动迁移 SM-2/FSRS 复习进度）'),
+                        h('input', {
+                          className: 'zw-input',
+                          placeholder: '标签 / 章节',
+                          value: editingCard.tag,
+                          onChange: (e) => setEditingCard((p) => ({ ...p, tag: e.target.value })),
+                          style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 },
+                        }),
+                        h('input', {
+                          className: 'zw-input',
+                          placeholder: '问题（Q）',
+                          value: editingCard.question,
+                          onChange: (e) => setEditingCard((p) => ({ ...p, question: e.target.value })),
+                          style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 },
+                        }),
+                        h('textarea', {
+                          className: 'zw-textarea',
+                          rows: 4,
+                          placeholder: '答案（A）',
+                          value: editingCard.answer,
+                          onChange: (e) => setEditingCard((p) => ({ ...p, answer: e.target.value })),
+                          style: { marginBottom: 8 },
+                        }),
+                        h(
+                          'div',
+                          { className: 'zw-row' },
+                          h('button', { type: 'submit', className: 'zw-btn zw-btn-primary', disabled: submitting }, submitting ? '保存中…' : '保存修改'),
+                          h('button', { type: 'button', className: 'zw-btn', onClick: () => setEditingCard(null) }, '取消'),
+                        ),
+                      )
+                    : null,
                   h('div', { className: 'zw-flash-q' }, current.question),
                   ttsSupported
                     ? h(
@@ -1097,6 +1383,52 @@ window.__ModuleLoader__.load({
                           { className: 'zw-input', value: String(ttsRate), title: '朗读语速', onChange: (e) => handleChangeTtsRate(e.target.value) },
                           TTS_RATES.map((r) => h('option', { key: r, value: String(r) }, `${r}x`)),
                         ),
+                        zhVoices.length > 0
+                          ? h(
+                              'select',
+                              {
+                                className: 'zw-input',
+                                value: ttsVoiceUri,
+                                title: '切换中文朗读音色',
+                                style: { maxWidth: 180 },
+                                onChange: (e) => {
+                                  const uri = e.target.value
+                                  setTtsVoiceUri(uri)
+                                  saveTtsVoice(uri)
+                                  stopCardSpeech()
+                                },
+                              },
+                              h('option', { value: '' }, `自动优选（${zhVoices[0]?.name || '中文'}）`),
+                              zhVoices.map((v) => h('option', { key: v.voiceURI, value: v.voiceURI }, v.name)),
+                            )
+                          : null,
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'zw-btn',
+                            style: { padding: '4px 8px', fontSize: 12 },
+                            title: '查看当前系统的真人音色优化方法',
+                            onClick: () => setShowVoiceTip((v) => !v),
+                          },
+                          showVoiceTip ? '收起音色提示' : '💡 音色优化',
+                        ),
+                      )
+                    : null,
+                  ttsSupported && showVoiceTip
+                    ? h(
+                        'div',
+                        {
+                          className: 'zw-sub',
+                          style: {
+                            marginBottom: 12,
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: 'var(--dsw-alias-bg-l2, rgba(128,128,128,0.1))',
+                            lineHeight: 1.5,
+                          },
+                        },
+                        getTtsPlatformTip(),
                       )
                     : null,
                   revealedCount > 0
@@ -1135,6 +1467,11 @@ window.__ModuleLoader__.load({
                           answerPoints.length > 1 ? '一次显示全部答案' : '显示答案',
                         ),
                       ),
+                  h(
+                    'div',
+                    { className: 'zw-sub', style: { marginTop: 12, fontSize: 11.5, opacity: 0.78 } },
+                    '⌨️ 快捷键：Space 翻面 · → / N 逐条揭示 · 1 忘了 / 2 困难 / 3 良好 / 4 简单 · L 朗读',
+                  ),
                 )
               : includeAll && sessionReviewedIds.length > 0
                 ? h(
@@ -1176,6 +1513,8 @@ window.__ModuleLoader__.load({
       const [manualCoursePick, setManualCoursePick] = useState({})
       const [variantMap, setVariantMap] = useState({})
       const [variantLoadingId, setVariantLoadingId] = useState('')
+      const [editingMistake, setEditingMistake] = useState(null)
+      const [confirmDeleteMistakeId, setConfirmDeleteMistakeId] = useState('')
 
       const fetchMistakes = useCallback(async () => {
         setLoading(true)
@@ -1198,6 +1537,62 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         fetchMistakes()
       }, [fetchMistakes, refreshTick])
+
+      async function handleSaveEditMistake(e) {
+        e.preventDefault()
+        if (!editingMistake || busy) return
+        if (!editingMistake.topic.trim() || !editingMistake.standardAnswer.trim()) {
+          onNotify('考点和正确答案/采分点不能为空')
+          return
+        }
+        setBusy(true)
+        try {
+          const res = await apiFetch('/mistakes/update', {
+            method: 'POST',
+            body: JSON.stringify({
+              mistakeId: editingMistake.mistakeId,
+              expectedFingerprint: editingMistake.fingerprint || undefined,
+              course: editingMistake.course.trim(),
+              questionType: editingMistake.questionType.trim() || '自测',
+              topic: editingMistake.topic.trim(),
+              originalQuestion: editingMistake.originalQuestion.trim(),
+              myAnswer: editingMistake.myAnswer.trim() || '未作答',
+              standardAnswer: editingMistake.standardAnswer.trim(),
+              reason: editingMistake.reason.trim() || '待复盘',
+            }),
+          })
+          setEditingMistake(null)
+          onNotify(res.migratedFrom ? '错题已更新，状态与复习次数已自动保留' : '错题已保存并同步至 错题本.md')
+          await fetchMistakes()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`更新错题失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleDeleteMistake(mistake) {
+        const mistakeId = typeof mistake === 'string' ? mistake : mistake?.mistakeId
+        const expectedFingerprint = typeof mistake === 'object' && mistake ? mistake.fingerprint : undefined
+        if (!mistakeId || busy) return
+        setBusy(true)
+        try {
+          await apiFetch('/mistakes/delete', {
+            method: 'POST',
+            body: JSON.stringify({ mistakeId, expectedFingerprint }),
+          })
+          setConfirmDeleteMistakeId('')
+          if (editingMistake?.mistakeId === mistakeId) setEditingMistake(null)
+          onNotify('已删除该条错题并同步更新 错题本.md')
+          await fetchMistakes()
+          await onOverviewChanged()
+        } catch (err) {
+          onNotify(`删除错题失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
 
       async function handleCreate(e) {
         e.preventDefault()
@@ -1488,7 +1883,130 @@ window.__ModuleLoader__.load({
                         { className: 'zw-btn zw-btn-primary', disabled: busy || variantLoadingId === m.mistakeId, onClick: () => handleDirectVariant(m) },
                         variantLoadingId === m.mistakeId ? 'AI 正在出变式题…' : 'AI 直接出 2 道变式题',
                       ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'zw-btn',
+                          disabled: busy,
+                          onClick: () =>
+                            setEditingMistake(
+                              editingMistake?.mistakeId === m.mistakeId
+                                ? null
+                                : {
+                                    mistakeId: m.mistakeId,
+                                    fingerprint: m.fingerprint || '',
+                                    course: m.course || '',
+                                    questionType: m.questionType || '单选',
+                                    topic: m.topic || '',
+                                    originalQuestion: m.originalQuestion || '',
+                                    myAnswer: m.myAnswer || '',
+                                    standardAnswer: m.standardAnswer || '',
+                                    reason: m.reason || '',
+                                  },
+                            ),
+                        },
+                        editingMistake?.mistakeId === m.mistakeId ? '取消编辑' : '✏️ 编辑',
+                      ),
+                      confirmDeleteMistakeId === m.mistakeId
+                        ? h(
+                            'div',
+                            { className: 'zw-row', style: { gap: 4 } },
+                            h(
+                              'button',
+                              { type: 'button', className: 'zw-btn zw-btn-danger', disabled: busy, onClick: () => handleDeleteMistake(m) },
+                              '确认删除',
+                            ),
+                            h(
+                              'button',
+                              { type: 'button', className: 'zw-btn', onClick: () => setConfirmDeleteMistakeId('') },
+                              '取消',
+                            ),
+                          )
+                        : h(
+                            'button',
+                            { type: 'button', className: 'zw-btn', disabled: busy, onClick: () => setConfirmDeleteMistakeId(m.mistakeId) },
+                            '🗑 删除',
+                          ),
                     ),
+                    editingMistake?.mistakeId === m.mistakeId
+                      ? h(
+                          'form',
+                          {
+                            onSubmit: handleSaveEditMistake,
+                            style: {
+                              marginTop: 10,
+                              padding: 12,
+                              borderRadius: 10,
+                              border: '1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.25))',
+                            },
+                          },
+                          h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 8 } }, '行内编辑错题（无损回写 错题本.md，保留状态与复习次数）'),
+                          h(
+                            'div',
+                            { className: 'zw-row', style: { marginBottom: 8 } },
+                            h('input', {
+                              className: 'zw-input',
+                              placeholder: '课程',
+                              value: editingMistake.course,
+                              onChange: (e) => setEditingMistake((p) => ({ ...p, course: e.target.value })),
+                              style: { flex: 1 },
+                            }),
+                            h(
+                              'select',
+                              {
+                                className: 'zw-input',
+                                value: editingMistake.questionType,
+                                onChange: (e) => setEditingMistake((p) => ({ ...p, questionType: e.target.value })),
+                              },
+                              ['单选', '多选', '名词解释', '简答', '论述', '自测'].map((t) => h('option', { key: t, value: t }, t)),
+                            ),
+                          ),
+                          h('input', {
+                            className: 'zw-input',
+                            placeholder: '题目 / 考点',
+                            value: editingMistake.topic,
+                            onChange: (e) => setEditingMistake((p) => ({ ...p, topic: e.target.value })),
+                            style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 },
+                          }),
+                          h('textarea', {
+                            className: 'zw-textarea',
+                            rows: 3,
+                            placeholder: '原始题目与选项（可选）',
+                            value: editingMistake.originalQuestion,
+                            onChange: (e) => setEditingMistake((p) => ({ ...p, originalQuestion: e.target.value })),
+                            style: { marginBottom: 8 },
+                          }),
+                          h('input', {
+                            className: 'zw-input',
+                            placeholder: '我的错答',
+                            value: editingMistake.myAnswer,
+                            onChange: (e) => setEditingMistake((p) => ({ ...p, myAnswer: e.target.value })),
+                            style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 },
+                          }),
+                          h('textarea', {
+                            className: 'zw-textarea',
+                            rows: 3,
+                            placeholder: '正确答案 / 采分点',
+                            value: editingMistake.standardAnswer,
+                            onChange: (e) => setEditingMistake((p) => ({ ...p, standardAnswer: e.target.value })),
+                            style: { marginBottom: 8 },
+                          }),
+                          h('input', {
+                            className: 'zw-input',
+                            placeholder: '失分原因',
+                            value: editingMistake.reason,
+                            onChange: (e) => setEditingMistake((p) => ({ ...p, reason: e.target.value })),
+                            style: { width: '100%', boxSizing: 'border-box', marginBottom: 8 },
+                          }),
+                          h(
+                            'div',
+                            { className: 'zw-row' },
+                            h('button', { type: 'submit', className: 'zw-btn zw-btn-primary', disabled: busy }, busy ? '保存中…' : '保存修改'),
+                            h('button', { type: 'button', className: 'zw-btn', onClick: () => setEditingMistake(null) }, '取消'),
+                          ),
+                        )
+                      : null,
                     variantMap[m.mistakeId]
                       ? h(
                           'div',
@@ -1657,7 +2175,9 @@ window.__ModuleLoader__.load({
       const [aiOutput, setAiOutput] = useState(null)
       const [kbTtsState, setKbTtsState] = useState('idle') // idle | playing | paused
       const [kbTtsRate, setKbTtsRate] = useState(() => loadSavedTtsRate())
-      const ttsSupported = useTtsAvailable()
+      const { available: ttsSupported, zhVoices } = useTtsAvailable()
+      const [ttsVoiceUri, setTtsVoiceUri] = useState(() => loadSavedTtsVoice())
+      const [showVoiceTip, setShowVoiceTip] = useState(false)
 
       const stopKbSpeech = useCallback(() => {
         stopSpeech()
@@ -2226,7 +2746,503 @@ window.__ModuleLoader__.load({
       return Math.round(Number(v) * 2) / 2
     }
 
-    function MockExamTab({ courses, quizWrongImportMode, refreshTick, onNotify, onOverviewChanged }) {
+    function ExamPaperLibraryCard({ courses, defaultCourseCode, refreshTick, busy: parentBusy, onStartExamPaper, onJumpKb, onNotify }) {
+      const [filterCourse, setFilterCourse] = useState('')
+      const [papers, setPapers] = useState([])
+      const [warnings, setWarnings] = useState([])
+      const [loading, setLoading] = useState(true)
+      const [importMode, setImportMode] = useState('') // '' | 'kb' | 'paste'
+      const [parseCourse, setParseCourse] = useState(defaultCourseCode || courses?.[0]?.code || '')
+      const [kbDocs, setKbDocs] = useState([])
+      const [kbDocId, setKbDocId] = useState('')
+      const [pasteTitle, setPasteTitle] = useState('')
+      const [pasteYear, setPasteYear] = useState('')
+      const [pasteText, setPasteText] = useState('')
+      const [parsing, setParsing] = useState(false)
+      const [saving, setSaving] = useState(false)
+      const [draftPaper, setDraftPaper] = useState(null)
+      const [needOverwrite, setNeedOverwrite] = useState(false)
+      const [confirmDeleteId, setConfirmDeleteId] = useState('')
+      const fileInputRef = useRef(null)
+      const listReqSeqRef = useRef(0)
+      const kbReqSeqRef = useRef(0)
+      const parseReqSeqRef = useRef(0)
+      const draftVersionRef = useRef(0)
+
+      const replaceDraft = useCallback((next) => {
+        draftVersionRef.current += 1
+        setNeedOverwrite(false)
+        setDraftPaper(next)
+      }, [])
+
+      const fetchPapers = useCallback(async () => {
+        const reqSeq = ++listReqSeqRef.current
+        setLoading(true)
+        try {
+          const qs = filterCourse ? `?course=${encodeURIComponent(filterCourse)}` : ''
+          const res = await apiFetch(`/exam-papers${qs}`)
+          if (reqSeq !== listReqSeqRef.current) return
+          setPapers(res.items || [])
+          setWarnings(res.warnings || [])
+        } catch (err) {
+          if (reqSeq !== listReqSeqRef.current) return
+          onNotify(`加载真题原卷库失败：${err.message}`)
+        } finally {
+          if (reqSeq === listReqSeqRef.current) setLoading(false)
+        }
+      }, [filterCourse, onNotify])
+
+      useEffect(() => {
+        fetchPapers()
+      }, [fetchPapers, refreshTick])
+
+      useEffect(() => {
+        if (importMode !== 'kb' || !parseCourse) return
+        const reqSeq = ++kbReqSeqRef.current
+        setKbDocId('')
+        setKbDocs([])
+        apiFetch(`/kb/docs?course=${encodeURIComponent(parseCourse)}`)
+          .then((res) => {
+            if (reqSeq !== kbReqSeqRef.current) return
+            const list = res.items || []
+            setKbDocs(list)
+            setKbDocId(list.find((d) => d.docType === 'exam')?.docId || list[0]?.docId || '')
+          })
+          .catch(() => {
+            if (reqSeq === kbReqSeqRef.current) setKbDocs([])
+          })
+      }, [importMode, parseCourse])
+
+      async function handleParseFromKb() {
+        if (!kbDocId || parsing) return
+        const reqSeq = ++parseReqSeqRef.current
+        const baseDraftVer = draftVersionRef.current
+        setParsing(true)
+        try {
+          const res = await apiFetch('/exam-papers/parse', {
+            method: 'POST',
+            body: JSON.stringify({ source: 'kb_doc', docId: kbDocId, courseCode: parseCourse }),
+          })
+          if (reqSeq !== parseReqSeqRef.current || baseDraftVer !== draftVersionRef.current) return
+          replaceDraft(res.draftPaper)
+          setImportMode('')
+          onNotify(`已解析出 ${res.draftPaper.items.length} 道题目${res.truncated ? '（原文超长已截断前 24000 字）' : ''}，请预览确认后入库`)
+        } catch (err) {
+          if (reqSeq === parseReqSeqRef.current) onNotify(`AI 解析真题失败：${err.message}`)
+        } finally {
+          if (reqSeq === parseReqSeqRef.current) setParsing(false)
+        }
+      }
+
+      async function handleParseFromPaste() {
+        if (!pasteText.trim() || !parseCourse || parsing) return
+        const reqSeq = ++parseReqSeqRef.current
+        const baseDraftVer = draftVersionRef.current
+        setParsing(true)
+        try {
+          const res = await apiFetch('/exam-papers/parse', {
+            method: 'POST',
+            body: JSON.stringify({
+              source: 'pasted_text',
+              courseCode: parseCourse,
+              title: pasteTitle.trim() || undefined,
+              year: pasteYear.trim() || undefined,
+              rawText: pasteText.trim(),
+            }),
+          })
+          if (reqSeq !== parseReqSeqRef.current || baseDraftVer !== draftVersionRef.current) return
+          replaceDraft(res.draftPaper)
+          setImportMode('')
+          onNotify(`已解析出 ${res.draftPaper.items.length} 道题目，请预览确认后入库`)
+        } catch (err) {
+          if (reqSeq === parseReqSeqRef.current) onNotify(`AI 解析真题失败：${err.message}`)
+        } finally {
+          if (reqSeq === parseReqSeqRef.current) setParsing(false)
+        }
+      }
+
+      function handleImportJsonFile(e) {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (!file) return
+        if (file.size > 2 * 1024 * 1024) {
+          onNotify('真题 JSON 文件超过 2 MB 上限')
+          return
+        }
+        const readSeq = ++parseReqSeqRef.current
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (readSeq !== parseReqSeqRef.current) return
+          try {
+            const parsed = JSON.parse(String(reader.result || ''))
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.items) || parsed.items.length === 0) {
+              throw new Error('缺少有效的 items 题目数组')
+            }
+            if (parsed.items.length > 80) {
+              throw new Error('单套真题卷最多包含 80 道题目')
+            }
+            const cleanItems = parsed.items.map((it, idx) => {
+              if (!it || typeof it !== 'object' || Array.isArray(it)) {
+                throw new Error(`第 ${idx + 1} 题不是合法对象`)
+              }
+              return {
+                id: typeof it.id === 'string' && it.id.trim() ? it.id.trim() : `q_${idx + 1}`,
+                section: typeof it.section === 'string' ? it.section : '',
+                type: typeof it.type === 'string' ? it.type : 'short',
+                tag: typeof it.tag === 'string' ? it.tag : (typeof it.topic === 'string' ? it.topic : '真题考点'),
+                score: typeof it.score === 'number' && Number.isFinite(it.score) ? it.score : 2,
+                stem: typeof it.stem === 'string' ? it.stem : '',
+                options: Array.isArray(it.options) ? it.options.map((o) => String(o ?? '')) : [],
+                answer: typeof it.answer === 'string' ? it.answer : '',
+                explanation: typeof it.explanation === 'string' ? it.explanation : '',
+              }
+            })
+            // P1-07: 白名单构筑草稿，绝不透传外部 _needOverwrite 等内部字段
+            replaceDraft({
+              schemaVersion: 1,
+              ...(typeof parsed.paperId === 'string' && parsed.paperId.trim() ? { paperId: parsed.paperId.trim() } : {}),
+              title: typeof parsed.title === 'string' ? parsed.title : '导入的真题卷',
+              courseCode: typeof parsed.courseCode === 'string' && parsed.courseCode.trim() ? parsed.courseCode.trim() : (parseCourse || courses?.[0]?.code || ''),
+              year: typeof parsed.year === 'string' ? parsed.year : '',
+              durationMinutes: Number.isInteger(parsed.durationMinutes) ? parsed.durationMinutes : 120,
+              sourceType: 'json_import',
+              items: cleanItems,
+              parseWarnings: [],
+            })
+            onNotify(`已读取 ${cleanItems.length} 道真题，请预览并确认入库`)
+          } catch (err) {
+            onNotify(`解析真题 JSON 失败：${err.message}`)
+          }
+        }
+        reader.readAsText(file, 'utf-8')
+      }
+
+      async function handleSaveDraft(overwrite = false) {
+        if (!draftPaper || saving) return
+        if (!draftPaper.items || draftPaper.items.length === 0) {
+          onNotify('真题卷至少需要保留 1 道题目')
+          return
+        }
+        const myDraftVer = draftVersionRef.current
+        setSaving(true)
+        try {
+          const { parseWarnings: _pw, ...cleanPaper } = draftPaper
+          const res = await apiFetch('/exam-papers/save', {
+            method: 'POST',
+            body: JSON.stringify({ paper: cleanPaper, overwrite }),
+          })
+          if (draftVersionRef.current === myDraftVer) {
+            replaceDraft(null)
+            setPasteText('')
+          }
+          onNotify(`真题卷「${res.paper.title}」已入库（共 ${res.paper.items.length} 题，满分 ${res.paper.totalScore} 分）`)
+          await fetchPapers()
+        } catch (err) {
+          if (draftVersionRef.current !== myDraftVer) return
+          if (err.code === 'PAPER_EXISTS' && !overwrite) {
+            onNotify('同 ID 真题卷已存在，可再次点击「覆盖入库」')
+            setNeedOverwrite(true)
+          } else {
+            onNotify(`保存真题卷失败：${err.message}`)
+          }
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      async function handleExportPaperJson(paperId) {
+        try {
+          const res = await apiFetch(`/exam-papers/detail?paperId=${encodeURIComponent(paperId)}`)
+          const blob = new Blob([`${JSON.stringify(res.paper, null, 2)}\n`], { type: 'application/json; charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          const safe = String(res.paper.title || paperId).replace(/[\\/:*?"<>|]/g, '_')
+          a.href = url
+          a.download = `${safe}.exam-paper.json`
+          document.body.appendChild(a)
+          a.click()
+          a.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 10000)
+          onNotify('已导出标准真题卷 JSON')
+        } catch (err) {
+          onNotify(`导出真题卷失败：${err.message}`)
+        }
+      }
+
+      async function handleDeletePaper(paperId) {
+        try {
+          await apiFetch('/exam-papers/delete', { method: 'POST', body: JSON.stringify({ paperId }) })
+          setConfirmDeleteId('')
+          onNotify('已删除该真题原卷')
+          await fetchPapers()
+        } catch (err) {
+          onNotify(`删除真题卷失败：${err.message}`)
+        }
+      }
+
+      return h(
+        'div',
+        { className: 'zw-card' },
+        h(
+          'div',
+          { className: 'zw-card-title' },
+          h('span', null, `📚 整套真题原卷库（${papers.length} 套 · 支持原卷实考 / 二刷对比 / 标准 JSON 导入导出）`),
+        ),
+        h(WarningsBox, { warnings }),
+        h(
+          'div',
+          { className: 'zw-row', style: { marginBottom: 10, justifyContent: 'space-between' } },
+          h(
+            'div',
+            { className: 'zw-row' },
+            h(
+              'select',
+              { className: 'zw-input', value: filterCourse, onChange: (e) => setFilterCourse(e.target.value) },
+              h('option', { value: '' }, '全部科目'),
+              (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+            ),
+            h('button', { type: 'button', className: `zw-btn ${importMode === 'kb' ? 'zw-btn-primary' : ''}`, onClick: () => setImportMode((m) => (m === 'kb' ? '' : 'kb')) }, '从知识库真题解析'),
+            h('button', { type: 'button', className: `zw-btn ${importMode === 'paste' ? 'zw-btn-primary' : ''}`, onClick: () => setImportMode((m) => (m === 'paste' ? '' : 'paste')) }, '粘贴纯文本解析'),
+            h('button', { type: 'button', className: 'zw-btn', onClick: () => fileInputRef.current?.click() }, '导入 JSON 卷'),
+            h('input', { ref: fileInputRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: handleImportJsonFile }),
+          ),
+          onJumpKb
+            ? h('button', { type: 'button', className: 'zw-btn', onClick: onJumpKb }, '📄 上传 PDF / 照片 / 扫描件（去知识库 OCR）')
+            : null,
+        ),
+        importMode === 'kb'
+          ? h(
+              'div',
+              { className: 'zw-prompt-box', style: { maxHeight: 'none', marginBottom: 12 } },
+              h('div', { style: { fontWeight: 600, marginBottom: 8 } }, '选择本地知识库文档，AI 提取为结构化真题原卷（先预览再入库）'),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: parseCourse, onChange: (e) => setParseCourse(e.target.value) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                ),
+                kbDocs.length === 0
+                  ? h('span', { className: 'zw-sub', style: { color: '#d97706' } }, '该科目知识库暂无文档，请先点右上角去知识库上传 PDF / 照片 / 扫描件')
+                  : h(
+                      'select',
+                      { className: 'zw-input', value: kbDocId, onChange: (e) => setKbDocId(e.target.value), style: { flex: 1 } },
+                      kbDocs.map((d) => h('option', { key: d.docId, value: d.docId }, `${d.docType === 'exam' ? '[真题] ' : ''}${d.title}（${d.charCount} 字）`)),
+                    ),
+              ),
+              h(
+                'div',
+                { className: 'zw-row' },
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: parsing || !kbDocId, onClick: handleParseFromKb }, parsing ? 'AI 正在拆解整套真题…' : '✨ 开始 AI 解析真题'),
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => { parseReqSeqRef.current += 1; setParsing(false); setImportMode('') } }, '取消'),
+              ),
+            )
+          : null,
+        importMode === 'paste'
+          ? h(
+              'div',
+              { className: 'zw-prompt-box', style: { maxHeight: 'none', marginBottom: 12 } },
+              h('div', { style: { fontWeight: 600, marginBottom: 8 } }, '粘贴整套真题纯文本，AI 提取为结构化原卷（先预览再入库）'),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: parseCourse, onChange: (e) => setParseCourse(e.target.value) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                ),
+                h('input', { className: 'zw-input', placeholder: '试卷标题（可选，如 2024年4月美学真题）', value: pasteTitle, onChange: (e) => setPasteTitle(e.target.value), style: { flex: 1 } }),
+                h('input', { className: 'zw-input', placeholder: '年份/考期（如 2024.04）', value: pasteYear, onChange: (e) => setPasteYear(e.target.value), style: { width: 140 } }),
+              ),
+              h('textarea', {
+                className: 'zw-textarea',
+                rows: 6,
+                placeholder: '将真题题干、选项与参考答案粘贴至此（支持最多 24000 字）…',
+                value: pasteText,
+                onChange: (e) => setPasteText(e.target.value),
+                style: { marginBottom: 8 },
+              }),
+              h(
+                'div',
+                { className: 'zw-row' },
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: parsing || pasteText.trim().length < 30, onClick: handleParseFromPaste }, parsing ? 'AI 正在拆解整套真题…' : '✨ 开始 AI 解析真题'),
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => { parseReqSeqRef.current += 1; setParsing(false); setImportMode('') } }, '取消'),
+              ),
+            )
+          : null,
+        draftPaper
+          ? h(
+              'div',
+              { className: 'zw-prompt-box', style: { maxHeight: 'none', marginBottom: 12, borderColor: '#4f46e5' } },
+              h('div', { style: { fontWeight: 600, marginBottom: 8 } }, `待确认真题草案（共 ${draftPaper.items?.length || 0} 题 · 可逐题微调题干/分值/答案或移除异常题目后入库）`),
+              Array.isArray(draftPaper.parseWarnings) && draftPaper.parseWarnings.length > 0
+                ? h(WarningsBox, { warnings: draftPaper.parseWarnings })
+                : null,
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h(
+                  'select',
+                  { className: 'zw-input', value: draftPaper.courseCode || '', onChange: (e) => setDraftPaper((p) => ({ ...p, courseCode: e.target.value })) },
+                  (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+                ),
+                h('input', {
+                  className: 'zw-input',
+                  placeholder: '试卷标题',
+                  value: draftPaper.title || '',
+                  onChange: (e) => setDraftPaper((p) => ({ ...p, title: e.target.value })),
+                  style: { flex: 1 },
+                }),
+                h('input', {
+                  className: 'zw-input',
+                  placeholder: '年份',
+                  value: draftPaper.year || '',
+                  onChange: (e) => setDraftPaper((p) => ({ ...p, year: e.target.value })),
+                  style: { width: 100 },
+                }),
+                h('input', {
+                  className: 'zw-input',
+                  type: 'number',
+                  min: 5,
+                  max: 300,
+                  title: '建议考试时长（分钟）',
+                  value: draftPaper.durationMinutes ?? 120,
+                  onChange: (e) => setDraftPaper((p) => ({ ...p, durationMinutes: Math.max(5, Math.min(300, parseInt(e.target.value, 10) || 120)) })),
+                  style: { width: 90 },
+                }),
+              ),
+              h(
+                'div',
+                { style: { maxHeight: 280, overflowY: 'auto', marginBottom: 10 } },
+                (draftPaper.items || []).map((it, idx) =>
+                  h(
+                    'div',
+                    {
+                      key: it.id || idx,
+                      className: 'zw-weak-row',
+                      style: { flexDirection: 'column', alignItems: 'stretch', padding: '8px', gap: 6 },
+                    },
+                    h(
+                      'div',
+                      { className: 'zw-row', style: { justifyContent: 'space-between' } },
+                      h('strong', { style: { fontSize: 12.5 } }, `第 ${idx + 1} 题（${it.type}）`),
+                      h(
+                        'div',
+                        { className: 'zw-row', style: { gap: 6 } },
+                        h('input', {
+                          className: 'zw-input',
+                          type: 'number',
+                          step: '0.5',
+                          min: '0.5',
+                          max: '50',
+                          title: '分值',
+                          value: it.score ?? 2,
+                          onChange: (e) => {
+                            const val = Math.max(0.5, Math.min(50, Number(e.target.value) || 2))
+                            setDraftPaper((p) => ({
+                              ...p,
+                              items: (p.items || []).map((item, i) => (i === idx ? { ...item, score: val } : item)),
+                            }))
+                          },
+                          style: { width: 64, padding: '3px 6px', fontSize: 12 },
+                        }),
+                        h('input', {
+                          className: 'zw-input',
+                          placeholder: '参考答案',
+                          value: it.answer || '',
+                          onChange: (e) =>
+                            setDraftPaper((p) => ({
+                              ...p,
+                              items: (p.items || []).map((item, i) => (i === idx ? { ...item, answer: e.target.value } : item)),
+                            })),
+                          style: { width: 140, padding: '3px 6px', fontSize: 12 },
+                        }),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'zw-btn',
+                            style: { padding: '2px 8px', fontSize: 11.5 },
+                            onClick: () =>
+                              setDraftPaper((p) => ({
+                                ...p,
+                                items: (p.items || []).filter((_, i) => i !== idx),
+                              })),
+                          },
+                          '移除',
+                        ),
+                      ),
+                    ),
+                    h('input', {
+                      className: 'zw-input',
+                      placeholder: '题干',
+                      value: it.stem || '',
+                      onChange: (e) =>
+                        setDraftPaper((p) => ({
+                          ...p,
+                          items: (p.items || []).map((item, i) => (i === idx ? { ...item, stem: e.target.value } : item)),
+                        })),
+                      style: { width: '100%', boxSizing: 'border-box', padding: '4px 8px', fontSize: 12.5 },
+                    }),
+                  ),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'zw-row' },
+                h(
+                  'button',
+                  { type: 'button', className: 'zw-btn zw-btn-primary', disabled: saving, onClick: () => handleSaveDraft(needOverwrite) },
+                  saving ? '入库中…' : needOverwrite ? '覆盖入库' : '✅ 确认入库',
+                ),
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => replaceDraft(null) }, '取消'),
+              ),
+            )
+          : null,
+        loading
+          ? h('div', { className: 'zw-sub' }, '正在加载真题原卷库…')
+          : papers.length === 0
+            ? h('p', { className: 'zw-sub', style: { margin: 0 } }, '还没有已入库的整套真题原卷。你可以先在「本地知识库」上传 PDF / 照片 / 扫描真题并 OCR 识别，或直接粘贴纯文本 / 导入标准 JSON 卷。')
+            : papers.map((p) =>
+                h(
+                  'div',
+                  { key: p.paperId, className: 'zw-weak-row', style: { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 } },
+                  h(
+                    'div',
+                    { className: 'zw-row', style: { flexWrap: 'wrap' } },
+                    h('span', { className: 'zw-pill' }, `${p.courseCode} ${p.courseName}`),
+                    p.year ? h('span', { className: 'zw-pill' }, p.year) : null,
+                    h('strong', null, p.title),
+                    h('span', { className: 'zw-sub' }, `${p.itemCount} 题 · 满分 ${p.totalScore} 分 · ${p.durationMinutes} 分钟`),
+                    p.attemptCount > 0
+                      ? h('span', { className: `zw-pill zw-score-${scoreToneClass(p.lastAccuracyPct ?? 0)}` }, `已刷 ${p.attemptCount} 次 · 最近 ${p.lastAccuracyPct}% / 最高 ${p.bestAccuracyPct}%`)
+                      : h('span', { className: 'zw-pill' }, '未作答'),
+                  ),
+                  h(
+                    'div',
+                    { className: 'zw-row' },
+                    h(
+                      'button',
+                      { type: 'button', className: 'zw-btn zw-btn-primary', disabled: parentBusy, onClick: () => onStartExamPaper(p.paperId, p.durationMinutes) },
+                      '🚀 整卷实考',
+                    ),
+                    h('button', { type: 'button', className: 'zw-btn', onClick: () => handleExportPaperJson(p.paperId) }, '导出 JSON'),
+                    confirmDeleteId === p.paperId
+                      ? h(
+                          'div',
+                          { className: 'zw-row', style: { gap: 4 } },
+                          h('button', { type: 'button', className: 'zw-btn zw-btn-danger', onClick: () => handleDeletePaper(p.paperId) }, '确认删除'),
+                          h('button', { type: 'button', className: 'zw-btn', onClick: () => setConfirmDeleteId('') }, '取消'),
+                        )
+                      : h('button', { type: 'button', className: 'zw-btn', onClick: () => setConfirmDeleteId(p.paperId) }, '删除'),
+                  ),
+                ),
+              ),
+      )
+    }
+
+    function MockExamTab({ courses, quizWrongImportMode, refreshTick, onNotify, onOverviewChanged, onJumpKb }) {
       const savedDraft = useRef(loadQuizDraft())
       const [phase, setPhase] = useState(() => (savedDraft.current ? 'taking' : 'setup')) // setup | taking | review
       const [courseCode, setCourseCode] = useState(savedDraft.current?.paper?.courseCode || courses?.[0]?.code || '')
@@ -2461,6 +3477,45 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function handleStartExamPaper(examPaperId, paperDurationMin = 0) {
+        if (!examPaperId || busy) return
+        setBusy(true)
+        try {
+          const res = await apiFetch('/quiz/generate', {
+            method: 'POST',
+            body: JSON.stringify({ source: 'exam_paper', examPaperId }),
+          })
+          const nextAttemptId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+          const now = Date.now()
+          const chosenLimit = Number(timeLimitMin) > 0 ? Number(timeLimitMin) : Number(paperDurationMin) || 0
+          activeAttemptRef.current = nextAttemptId
+          gradeReqSeqRef.current += 1
+          importReqSeqRef.current += 1
+          autoSubmittedRef.current = false
+          setPaper(res.paper)
+          setAttemptId(nextAttemptId)
+          setCurrentIdx(0)
+          setAnswers({})
+          setFlagged({})
+          setSubjectiveGrades({})
+          setFinalResult(null)
+          setCompleteError('')
+          setSelectedWrongIds({})
+          setWrongReasons({})
+          setManualImportedDone(false)
+          setFailedImportMsg('')
+          setStartedAtMs(now)
+          setDeadlineMs(chosenLimit > 0 ? now + chosenLimit * 60 * 1000 : 0)
+          setNowMs(now)
+          setPhase('taking')
+          onNotify(`已开启整套真题实考：${res.paper.title}（${res.paper.items.length} 题，满分 ${res.paper.totalScore} 分）`)
+        } catch (err) {
+          onNotify(`启动真题实考失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
       function toggleOption(qItem, letter) {
         setAnswers((prev) => {
           if (qItem.type === 'single') {
@@ -2491,14 +3546,19 @@ window.__ModuleLoader__.load({
         const mySeq = ++gradeReqSeqRef.current
         setGradingAi(true)
         try {
-          const res = await apiFetch('/quiz/grade-subjective', {
-            method: 'POST',
-            body: JSON.stringify({ courseCode: paper.courseCode, items: subjItems }),
-          })
-          if (activeAttemptRef.current !== myAttempt || gradeReqSeqRef.current !== mySeq) return
+          // P1-01: 大卷主观题超过 15 道自动分批批改，避免触碰单次上限与超时
+          const BATCH_SIZE = 15
           const next = { ...subjectiveGrades }
-          for (const g of res.grades || []) {
-            next[g.id] = g
+          for (let start = 0; start < subjItems.length; start += BATCH_SIZE) {
+            const chunk = subjItems.slice(start, start + BATCH_SIZE)
+            const res = await apiFetch('/quiz/grade-subjective', {
+              method: 'POST',
+              body: JSON.stringify({ courseCode: paper.courseCode, items: chunk }),
+            })
+            if (activeAttemptRef.current !== myAttempt || gradeReqSeqRef.current !== mySeq) return
+            for (const g of res.grades || []) {
+              next[g.id] = g
+            }
           }
           setSubjectiveGrades(next)
           onNotify(`AI 已按采分点批改 ${subjItems.length} 道主观题，核对无误后点击「确认定稿并结算」`)
@@ -2701,6 +3761,15 @@ window.__ModuleLoader__.load({
               busy ? '正在组卷中…' : '开始模拟测验',
             ),
           ),
+          h(ExamPaperLibraryCard, {
+            courses,
+            defaultCourseCode: courseCode,
+            refreshTick,
+            busy,
+            onStartExamPaper: handleStartExamPaper,
+            onJumpKb,
+            onNotify,
+          }),
           h(
             'div',
             { className: 'zw-card' },
@@ -4141,6 +5210,7 @@ window.__ModuleLoader__.load({
               refreshTick,
               onNotify: flash,
               onOverviewChanged: loadAfterMutation,
+              onJumpKb: () => setTab('kb'),
             })
           : null,
         tab === 'kb'

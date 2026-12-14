@@ -1,10 +1,20 @@
 import { inspectLlmService, invokeHostLlm, invokeHostVisionLlm } from '../core/ai-runner.js'
 import { buildAiDiagnosePrompt, computeAnalyticsSummary } from '../core/analytics.js'
 import { withFileLock } from '../core/atomic-fs.js'
-import { batchCreateCards, createCard, getDueCards, loadAllCards, parseCardsMarkdown, submitCardReview } from '../core/cards-store.js'
+import { batchCreateCards, createCard, deleteCard, getDueCards, loadAllCards, parseCardsMarkdown, submitCardReview, updateCard } from '../core/cards-store.js'
+import {
+  buildExamPaperParsePrompt,
+  buildQuizPaperFromExamPaper,
+  deleteExamPaper,
+  getExamPaper,
+  listExamPapers,
+  MAX_EXAM_PAPER_ITEMS,
+  parseAiExamPaperDraft,
+  saveExamPaper,
+} from '../core/exam-papers.js'
 import { deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../core/kb-store.js'
 import { computeMasterySummary } from '../core/mastery.js'
-import { batchCreateMistakesDedup, convertMistakeToCard, createMistake, loadMistakes, renderPrintableMistakesHtml, updateMistakeStatus } from '../core/mistakes-store.js'
+import { batchCreateMistakesDedup, convertMistakeToCard, createMistake, deleteMistake, loadMistakes, renderPrintableMistakesHtml, updateMistake, updateMistakeStatus } from '../core/mistakes-store.js'
 import {
   buildAiProfilePrompt,
   initProfile,
@@ -962,12 +972,21 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         if (!QUIZ_SOURCES.has(source)) {
           throw new WorkbenchError('INVALID_INPUT', `不支持的组卷来源: ${source}`, 400)
         }
+        const todayStr = parseOptionalDate(body.date)
+
+        if (source === 'exam_paper') {
+          const examPaperId = typeof body.examPaperId === 'string' ? body.examPaperId.trim() : ''
+          const examPaper = await getExamPaper(root, examPaperId)
+          const course = (profile.courses || []).find((c) => c.code === examPaper.courseCode) || null
+          const paper = buildQuizPaperFromExamPaper(examPaper, course)
+          return ok({ paper })
+        }
+
         const courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
         const course = (profile.courses || []).find((c) => c.code === courseCode)
         if (!course) {
           throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目: ${courseCode}`, 404)
         }
-        const todayStr = parseOptionalDate(body.date)
 
         if (source === 'local_cards' || source === 'local_mistakes') {
           const count = body.count === undefined ? 5 : body.count
@@ -1062,8 +1081,8 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         if (!course) {
           throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目: ${courseCode}`, 404)
         }
-        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 20) {
-          throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..20 道主观题数组', 400)
+        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 30) {
+          throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..30 道主观题数组', 400)
         }
         const seenIds = new Set()
         const items = body.items.map((it) => {
@@ -1111,11 +1130,11 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
       handler: async (request) => {
         const root = resolveRoot()
         const profile = await requireProfile(root)
-        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const body = await readJsonBody(request, 6 * 1024 * 1024)
         const todayStr = parseOptionalDate(body.date)
         const paper = body.paper
-        if (!paper || typeof paper !== 'object' || Array.isArray(paper) || !Array.isArray(paper.items) || paper.items.length === 0 || paper.items.length > 30) {
-          throw new WorkbenchError('INVALID_INPUT', 'paper.items 必须为 1..30 题的有效数组', 400)
+        if (!paper || typeof paper !== 'object' || Array.isArray(paper) || !Array.isArray(paper.items) || paper.items.length === 0 || paper.items.length > MAX_EXAM_PAPER_ITEMS) {
+          throw new WorkbenchError('INVALID_INPUT', `paper.items 必须为 1..${MAX_EXAM_PAPER_ITEMS} 题的有效数组`, 400)
         }
         const course = (profile.courses || []).find((c) => c.code === paper.courseCode)
         if (!course) {
@@ -1341,6 +1360,9 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             courseCode: course.code,
             courseName: course.name,
             source: String(paper.source || 'ai_course'),
+            ...(paper.source === 'exam_paper' && typeof paper.sourcePaperId === 'string' && paper.sourcePaperId
+              ? { sourcePaperId: paper.sourcePaperId }
+              : {}),
             title: String(paper.title || `${course.name} · 模拟测验`).slice(0, 120),
             totalQuestions: paper.items.length,
             earnedScore,
@@ -1376,9 +1398,9 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
       handler: async (request) => {
         const root = resolveRoot()
         const profile = await requireProfile(root)
-        const body = await readJsonBody(request, 2 * 1024 * 1024)
-        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 30) {
-          throw new WorkbenchError('INVALID_INPUT', 'items 必须为 1..30 道错题数组', 400)
+        const body = await readJsonBody(request, 6 * 1024 * 1024)
+        if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > MAX_EXAM_PAPER_ITEMS) {
+          throw new WorkbenchError('INVALID_INPUT', `items 必须为 1..${MAX_EXAM_PAPER_ITEMS} 道错题数组`, 400)
         }
         const result = await batchCreateMistakesDedup(root, profile, body.items)
         if (typeof body.sessionId === 'string' && body.sessionId.trim() && result.addedCount > 0) {
@@ -1403,7 +1425,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
       handler: async (request) => {
         const root = resolveRoot()
         const profile = await requireProfile(root)
-        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const body = await readJsonBody(request, 6 * 1024 * 1024)
         const mode = body.mode === 'answer' ? 'answer' : 'paper'
         const gradedMap = {}
         if (Array.isArray(body.gradedItems)) {
@@ -1433,6 +1455,168 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           status: 200,
           headers: { 'content-type': 'text/html; charset=utf-8' },
         })
+      },
+    },
+    {
+      path: `${API_BASE}/exam-papers`,
+      methods: ['GET'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const url = new URL(request.url, 'http://localhost')
+        const courseCode = url.searchParams.get('course') || ''
+        let quizHistory = null
+        try {
+          quizHistory = await readQuizHistory(root)
+        } catch {
+          quizHistory = null
+        }
+        const data = await listExamPapers(root, { courseCode, quizHistory })
+        return ok(data)
+      },
+    },
+    {
+      path: `${API_BASE}/exam-papers/detail`,
+      methods: ['GET'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const url = new URL(request.url, 'http://localhost')
+        const paperId = url.searchParams.get('paperId') || ''
+        const paper = await getExamPaper(root, paperId)
+        return ok({ paper })
+      },
+    },
+    {
+      path: `${API_BASE}/exam-papers/parse`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 2 * 1024 * 1024)
+        const source = body.source === 'kb_doc' ? 'kb_doc' : body.source === 'pasted_text' ? 'pasted_text' : ''
+        if (!source) {
+          throw new WorkbenchError('INVALID_INPUT', 'source 必须为 kb_doc 或 pasted_text', 400)
+        }
+
+        let rawText = ''
+        let courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
+        let title = typeof body.title === 'string' ? body.title.trim() : ''
+        const year = typeof body.year === 'string' ? body.year.trim() : ''
+        let sourceDocId = null
+
+        if (source === 'kb_doc') {
+          const doc = await readKbDoc(root, profile, body.docId)
+          rawText = doc.content
+          sourceDocId = doc.docId
+          if (!courseCode && doc.courseCode) courseCode = doc.courseCode
+          if (!title && doc.title) title = doc.title
+        } else {
+          rawText = typeof body.rawText === 'string' ? body.rawText : ''
+        }
+
+        const course = (profile.courses || []).find((c) => c.code === courseCode)
+        if (!course) {
+          throw new WorkbenchError('COURSE_NOT_FOUND', `未找到科目: ${courseCode || '未指定'}`, 404)
+        }
+
+        const built = buildExamPaperParsePrompt({ rawText, course, title, year })
+        const llmRes = await invokeHostLlm(ctx, {
+          systemPrompt: built.systemPrompt,
+          userPrompt: built.userPrompt,
+          maxTokens: 6000,
+        })
+        const draftPaper = parseAiExamPaperDraft(llmRes.text, {
+          course,
+          title,
+          year,
+          sourceType: source,
+          sourceDocId,
+        })
+        return ok({ draftPaper, truncated: built.truncated, model: llmRes.model })
+      },
+    },
+    {
+      path: `${API_BASE}/exam-papers/save`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request, 6 * 1024 * 1024)
+        if (!body.paper || typeof body.paper !== 'object' || Array.isArray(body.paper)) {
+          throw new WorkbenchError('INVALID_INPUT', '缺少 paper 对象', 400)
+        }
+        const course = (profile.courses || []).find((c) => c.code === body.paper.courseCode)
+        if (!course) {
+          throw new WorkbenchError('COURSE_NOT_FOUND', `真题卷所属科目不在当前方案中: ${body.paper.courseCode || '未指定'}`, 404)
+        }
+        if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
+          throw new WorkbenchError('INVALID_INPUT', 'overwrite 必须为布尔值', 400)
+        }
+        const paper = await saveExamPaper(
+          root,
+          { ...body.paper, courseName: course.name },
+          { overwrite: body.overwrite === true },
+        )
+        return ok({ paper }, 201)
+      },
+    },
+    {
+      path: `${API_BASE}/exam-papers/delete`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        await requireProfile(root)
+        const body = await readJsonBody(request)
+        const res = await deleteExamPaper(root, body.paperId)
+        return ok(res)
+      },
+    },
+    {
+      path: `${API_BASE}/cards/update`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const res = await updateCard(root, profile, body)
+        return ok(res)
+      },
+    },
+    {
+      path: `${API_BASE}/cards/delete`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const res = await deleteCard(root, profile, body)
+        return ok(res)
+      },
+    },
+    {
+      path: `${API_BASE}/mistakes/update`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const { mistakeId, ...patch } = body
+        const res = await updateMistake(root, profile, mistakeId, patch)
+        return ok(res)
+      },
+    },
+    {
+      path: `${API_BASE}/mistakes/delete`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const res = await deleteMistake(root, profile, body.mistakeId, {
+          expectedFingerprint: typeof body.expectedFingerprint === 'string' ? body.expectedFingerprint : '',
+        })
+        return ok(res)
       },
     },
   ]
