@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { parseAiQuizJson } from '../src/core/quiz-engine.js'
 import {
   buildExamPaperParsePrompt,
   buildQuizPaperFromExamPaper,
@@ -203,4 +204,14 @@ test('v1.5.0 审计回归: score=0.1/越界选项答案拦截、题型别名与k
   } finally {
     await cleanup()
   }
+})
+
+test('真题与 AI 组卷按全角标点识别非连续选项，不能误用下标', () => {
+  const item = { type: 'multiple', stem: '选择两项', options: ['d．甲', 'F）乙', 'C：丙'], answer: 'DF', score: 3, explanation: '甲乙' }
+  const paper = { schemaVersion: 1, title: '测试卷', courseCode: '00037', items: [item] }
+  assert.equal(validateExamPaper(paper).items[0].answer, 'DF')
+  assert.equal(parseAiQuizJson(JSON.stringify(paper))[0].answer, 'DF')
+  item.answer = 'AB'
+  assert.throws(() => validateExamPaper(paper))
+  assert.throws(() => parseAiQuizJson(JSON.stringify(paper)))
 })

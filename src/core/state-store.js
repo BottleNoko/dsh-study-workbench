@@ -102,20 +102,44 @@ export async function setOvertimeMode(root, dateStr, enabled) {
   })
 }
 
-export async function toggleBlockCheckin(root, dateStr, blockId, done) {
-  assertDateStr(dateStr)
+function validateBlockChange(blockId, done) {
   if (typeof blockId !== 'string' || !blockId.trim() || blockId.trim().length > 100) {
     throw new WorkbenchError('INVALID_INPUT', 'blockId 必须为 1..100 字的非空字符串', 400)
   }
   if (typeof done !== 'boolean') {
     throw new WorkbenchError('INVALID_INPUT', 'done 必须为布尔值', 400)
   }
+  return blockId.trim()
+}
+
+function applyBlockChange(day, blockId, done) {
+  const ids = new Set(Array.isArray(day.completedBlockIds) ? day.completedBlockIds : [])
+  if (done) ids.add(blockId)
+  else ids.delete(blockId)
+  day.completedBlockIds = [...ids]
+}
+
+function appendFocusSession(day, valid) {
+  const entry = {
+    id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    courseCode: valid.courseCode,
+    mode: valid.mode,
+    minutes: valid.minutes,
+    note: valid.note,
+    completedAt: new Date().toISOString(),
+  }
+  if (!Array.isArray(day.sessions)) day.sessions = []
+  day.sessions.push(entry)
+  day.focusMinutes = Number(day.focusMinutes || 0) + valid.minutes
+  return entry
+}
+
+export async function toggleBlockCheckin(root, dateStr, blockId, done) {
+  assertDateStr(dateStr)
+  const cleanBlockId = validateBlockChange(blockId, done)
   return mutateState(root, (state) => {
     const day = ensureDaily(state, dateStr)
-    const set = new Set(Array.isArray(day.completedBlockIds) ? day.completedBlockIds : [])
-    if (done) set.add(blockId.trim())
-    else set.delete(blockId.trim())
-    day.completedBlockIds = [...set]
+    applyBlockChange(day, cleanBlockId, done)
     return { date: dateStr, ...day }
   })
 }
@@ -153,17 +177,7 @@ export async function recordFocusSession(root, dateStr, session) {
 
   return mutateState(root, (state) => {
     const day = ensureDaily(state, dateStr)
-    const entry = {
-      id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      courseCode: valid.courseCode,
-      mode: valid.mode,
-      minutes: valid.minutes,
-      note: valid.note,
-      completedAt: new Date().toISOString(),
-    }
-    if (!Array.isArray(day.sessions)) day.sessions = []
-    day.sessions.push(entry)
-    day.focusMinutes = Number(day.focusMinutes || 0) + valid.minutes
+    const entry = appendFocusSession(day, valid)
     return { date: dateStr, session: entry, focusMinutes: day.focusMinutes }
   })
 }
@@ -173,16 +187,7 @@ export async function recordFocusSession(root, dateStr, session) {
  */
 export async function applyCheckinTransaction(root, dateStr, { blockId, done, focus }) {
   assertDateStr(dateStr)
-  let cleanBlockId = null
-  if (blockId !== undefined) {
-    if (typeof blockId !== 'string' || !blockId.trim() || blockId.trim().length > 100) {
-      throw new WorkbenchError('INVALID_INPUT', 'blockId 无效', 400)
-    }
-    if (typeof done !== 'boolean') {
-      throw new WorkbenchError('INVALID_INPUT', 'done 必须为布尔值', 400)
-    }
-    cleanBlockId = blockId.trim()
-  }
+  const cleanBlockId = blockId === undefined ? null : validateBlockChange(blockId, done)
   const validFocus = focus !== undefined ? validateFocusPayload(focus) : null
   if (!cleanBlockId && !validFocus) {
     throw new WorkbenchError('INVALID_INPUT', '至少需要 blockId 或 focus 参数', 400)
@@ -192,24 +197,11 @@ export async function applyCheckinTransaction(root, dateStr, { blockId, done, fo
     const day = ensureDaily(state, dateStr)
     const out = {}
     if (cleanBlockId) {
-      const set = new Set(Array.isArray(day.completedBlockIds) ? day.completedBlockIds : [])
-      if (done) set.add(cleanBlockId)
-      else set.delete(cleanBlockId)
-      day.completedBlockIds = [...set]
+      applyBlockChange(day, cleanBlockId, done)
       out.checkin = { date: dateStr, ...day }
     }
     if (validFocus) {
-      const entry = {
-        id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        courseCode: validFocus.courseCode,
-        mode: validFocus.mode,
-        minutes: validFocus.minutes,
-        note: validFocus.note,
-        completedAt: new Date().toISOString(),
-      }
-      if (!Array.isArray(day.sessions)) day.sessions = []
-      day.sessions.push(entry)
-      day.focusMinutes = Number(day.focusMinutes || 0) + validFocus.minutes
+      const entry = appendFocusSession(day, validFocus)
       out.focus = { date: dateStr, session: entry, focusMinutes: day.focusMinutes }
     }
     return out

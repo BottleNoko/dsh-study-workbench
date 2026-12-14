@@ -81,8 +81,22 @@ test('Host HTTP API end-to-end flow across all 4 modules', async () => {
     assert.equal(misRes.status, 201)
     const mistakeId = misRes.json.data.mistake.mistakeId
 
+    async function checkCounts(pending, reviewing, mastered) {
+      const overview = (await call('GET', `${API_BASE}/overview`)).json.data
+      const dock = (await call('GET', `${API_BASE}/dock-summary`)).json.data
+      const list = (await call('GET', `${API_BASE}/mistakes?status=pending`)).json.data
+      assert.deepEqual(list.summary, { total: 1, pending, reviewing, mastered, unmastered: pending + reviewing })
+      assert.equal(list.items.length, pending)
+      assert.deepEqual(overview.mistakesSummary, list.summary)
+      assert.equal(overview.coursesSummary.find(c => c.code === '00538').mistakesPending, pending)
+      assert.equal(dock.mistakesPending, pending)
+    }
+    await checkCounts(1, 0, 0)
     const stRes = await call('POST', `${API_BASE}/mistakes/status`, { mistakeId, status: 'reviewing', incrementReview: true })
     assert.equal(stRes.json.data.status, 'reviewing')
+    await checkCounts(0, 1, 0)
+    await call('POST', `${API_BASE}/mistakes/status`, { mistakeId, status: 'mastered' })
+    await checkCounts(0, 0, 1)
 
     const promptRes = await call('POST', `${API_BASE}/prompts/build`, { action: 'quiz_today', date: '2026-12-14' })
     assert.equal(promptRes.status, 200)

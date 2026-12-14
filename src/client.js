@@ -1,5 +1,5 @@
 /**
- * DSH 自考工作台 · Client 面板（@local/zikao-workbench）
+ * DSH 学习工作台 · Client 面板（@local/zikao-workbench）
  * 严格与旧版 study-dashboard 隔离：NS=zikao-workbench / PANEL_ID=zikao-workbench / CSS 前缀 zw-
  */
 window.__ModuleLoader__.load({
@@ -181,7 +181,7 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'zw-error' },
-                h('strong', null, '自考工作台渲染异常：'),
+                h('strong', null, '学习工作台渲染异常：'),
                 String(this.state.error?.message || this.state.error),
               ),
               h('button', { className: 'zw-btn', style: { marginTop: 12 }, onClick: () => this.setState({ error: null }) }, '重新加载面板'),
@@ -192,35 +192,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const SAMPLE_CARDS = [
-      { courseCode: '00037', tag: '绪论·美学学科', question: '鲍姆嘉通于哪一年出版《美学》，标志美学成为独立学科？', answer: '1750 年（被尊为「美学之父」）。' },
-      { courseCode: '00037', tag: '绪论·美学学科', question: '鲍姆嘉通把美学界定为研究什么的学科？', answer: '研究「感性认识」的学科（又称「感性学」）。' },
-      { courseCode: '00538', tag: '先秦·诗经', question: '《诗经》现存共有多少篇？（考试标准口径）', answer: '305 篇（另有笙诗 6 篇有目无辞）。' },
-      { courseCode: '00538', tag: '先秦·诗经', question: '《诗经》按音乐性质分为哪三类？', answer: '风、雅、颂。' },
-      { courseCode: '00541', tag: '导论·语言符号', question: '语言定义里最容易漏掉的核心定语是什么？', answer: '「音义结合的」符号系统。' },
-    ]
-
-    const SAMPLE_MISTAKES = [
-      {
-        course: '00037 美学',
-        questionType: '多选',
-        topic: '美学研究对象四说',
-        originalQuestion: '在美学史上，关于美学研究对象的主要代表性观点包括（ ）\nA. 研究美和美的规律\nB. 研究艺术\nC. 研究审美经验和审美心理\nD. 研究人和现实之间的审美关系',
-        myAnswer: '选 BCD（漏选 A“美和美的规律”）',
-        standardAnswer: 'ABCD：①美和美的规律 ②艺术 ③审美经验和审美心理 ④人和现实之间的审美关系',
-        reason: '四说记不全，多选少选不得分',
-      },
-      {
-        course: '00538 中国古代文学史（一）',
-        questionType: '单选',
-        topic: '“楚辞尚神理，汉赋尚事实”出处',
-        originalQuestion: '提出“楚辞尚神理，汉赋尚事实”这一著名论断的清代学者是（ ）\nA. 刘勰\nB. 刘向\nC. 刘熙载\nD. 王逸',
-        myAnswer: '选 B 刘向',
-        standardAnswer: 'C 刘熙载《艺概》（注意区分：刘向编《楚辞》、刘勰著《文心雕龙》）',
-        reason: '三个“刘”姓人物混淆',
-      },
-    ]
-
     const STATUS_LABEL = { pending: '待复盘', reviewing: '重做中', mastered: '已掌握' }
     const WEEKDAY_LABELS = { '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五', '6': '周六', '7': '周日' }
     const QUESTION_TYPES = ['单选', '多选', '名词解释', '简答', '论述', '作品分析', '口述回炉', '自测']
@@ -228,6 +199,29 @@ window.__ModuleLoader__.load({
     function splitAnswerPoints(answer) {
       const lines = String(answer || '').split('\n').map((s) => s.trim()).filter(Boolean)
       return lines.length > 0 ? lines : ['（暂无答案）']
+    }
+
+    function downloadJson(data, filename) {
+      const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json; charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      try {
+        a.href = url
+        a.download = filename
+        document.body.appendChild(a)
+        a.click()
+      } finally {
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 10000)
+      }
+    }
+
+    function ManualCopy({ text }) {
+      if (!text) return null
+      return h('label', { style: { display: 'block', marginBottom: 8 } },
+        '自动复制失败，请手动复制下方指令',
+        h('textarea', { readOnly: true, rows: 5, value: text, onFocus: (e) => e.target.select(),
+          style: { width: '100%', boxSizing: 'border-box', userSelect: 'text' } }))
     }
 
     async function copyText(text) {
@@ -239,18 +233,19 @@ window.__ModuleLoader__.load({
       } catch {
         // fallback below
       }
+      let ta
       try {
-        const ta = document.createElement('textarea')
+        ta = document.createElement('textarea')
         ta.value = text
         ta.style.position = 'fixed'
         ta.style.opacity = '0'
         document.body.appendChild(ta)
         ta.select()
-        const ok = document.execCommand('copy')
-        document.body.removeChild(ta)
-        return ok
+        return document.execCommand('copy')
       } catch {
         return false
+      } finally {
+        ta?.remove()
       }
     }
 
@@ -983,94 +978,6 @@ window.__ModuleLoader__.load({
       return 'good'
     }
 
-    function AssistantPromptsCard({ courses, tutorStyle, prefSaving, onChangeTutorStyle, onNotify }) {
-      const [courseCode, setCourseCode] = useState('')
-      const [busy, setBusy] = useState(false)
-      const [preview, setPreview] = useState('')
-
-      const buttons = [
-        ['teach_today', '五段式讲今日考点'],
-        ['quiz_today', '按进度出 3 题验收'],
-        ['review_mistakes', '错题回炉抽测'],
-        ['weekly_retro', '生成本周日复盘'],
-      ]
-
-      async function handleGenerate(action) {
-        setBusy(true)
-        try {
-          const res = await apiFetch('/prompts/build', {
-            method: 'POST',
-            body: JSON.stringify({ action, courseCode }),
-          })
-          setPreview(res.prompt)
-          const copied = await copyText(res.prompt)
-          onNotify(copied ? '助教指令已复制到剪贴板，去对话栏直接粘贴发送即可' : '指令已生成，请从下方预览框复制')
-        } catch (err) {
-          onNotify(`生成失败：${err.message}`)
-        } finally {
-          setBusy(false)
-        }
-      }
-
-      return h(
-        'div',
-        { className: 'zw-card' },
-        h(
-          'div',
-          { className: 'zw-card-title' },
-          h('span', null, 'AI 助教快捷指令（一键复制发给 DSH 对话）'),
-          h(
-            'div',
-            { className: 'zw-row' },
-            h(
-              'div',
-              { className: 'zw-style-group', title: '切换助教讲解风格（全局生效）' },
-              TUTOR_STYLE_OPTIONS.map(([key, label, desc]) =>
-                h(
-                  'button',
-                  {
-                    key,
-                    type: 'button',
-                    disabled: Boolean(prefSaving),
-                    title: desc,
-                    className: `zw-style-btn ${(tutorStyle || 'direct') === key ? 'active' : ''}`,
-                    onClick: () => onChangeTutorStyle && onChangeTutorStyle(key),
-                  },
-                  label,
-                ),
-              ),
-            ),
-            h(
-              'select',
-              { className: 'zw-input', value: courseCode, onChange: (e) => setCourseCode(e.target.value) },
-              h('option', { value: '' }, '自动按今日课表选科'),
-              (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
-            ),
-          ),
-        ),
-        h(
-          'div',
-          { className: 'zw-row' },
-          buttons.map(([action, label]) =>
-            h('button', { key: action, className: 'zw-btn', disabled: busy, onClick: () => handleGenerate(action) }, label),
-          ),
-        ),
-        preview
-          ? h(
-              'div',
-              null,
-              h('div', { className: 'zw-prompt-box' }, preview),
-              h(
-                'div',
-                { className: 'zw-row', style: { marginTop: 8 } },
-                h('button', { className: 'zw-btn zw-btn-primary', onClick: async () => { const ok = await copyText(preview); onNotify(ok ? '已重新复制' : '复制失败') } }, '再次复制'),
-                h('button', { className: 'zw-btn', onClick: () => setPreview('') }, '收起预览'),
-              ),
-            )
-          : null,
-      )
-    }
-
     function CardsReviewTab({ courses, reviewEngine, initialFilter, refreshTick, onNotify, onOverviewChanged }) {
       const [courseFilter, setCourseFilter] = useState(initialFilter?.course || '')
       const [tagFilter, setTagFilter] = useState(initialFilter?.tag || '')
@@ -1090,6 +997,7 @@ window.__ModuleLoader__.load({
       const [batchTag, setBatchTag] = useState('')
       const [batchText, setBatchText] = useState('')
       const [sourceMaterial, setSourceMaterial] = useState('')
+      const [splitFallback, setSplitFallback] = useState('')
       const [ttsRate, setTtsRate] = useState(() => loadSavedTtsRate())
       const [ttsSpeaking, setTtsSpeaking] = useState(false)
       const [autoListen, setAutoListen] = useState(false)
@@ -1400,6 +1308,7 @@ window.__ModuleLoader__.load({
             }),
           })
           setSourceMaterial('')
+          setSplitFallback('')
           setShowBatch(false)
           onNotify(`AI 拆卡完成并直接入库：新增 ${res.addedCount} 张，跳过重复 ${res.skippedCount} 张`)
           await fetchQueue()
@@ -1423,7 +1332,8 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ action: 'split_to_cards', courseCode: batchCourse, sourceText: sourceMaterial.trim() }),
           })
           const copied = await copyText(res.prompt)
-          onNotify(copied ? 'AI 拆卡指令已复制，发给 DSH 助教后把生成的 Q/A 贴回下方即可批量导入' : '指令已生成')
+          setSplitFallback(copied ? '' : res.prompt)
+          onNotify(copied ? 'AI 拆卡指令已复制，发给 DSH 助教后把生成的 Q/A 贴回下方即可批量导入' : '请在下方手动复制拆卡指令')
         } catch (err) {
           onNotify(`生成失败：${err.message}`)
         } finally {
@@ -1450,26 +1360,6 @@ window.__ModuleLoader__.load({
         } finally {
           setSubmitting(false)
         }
-      }
-
-      async function handleSeedSamples() {
-        setSubmitting(true)
-        let added = 0
-        let dup = 0
-        let failed = 0
-        for (const item of SAMPLE_CARDS) {
-          try {
-            await apiFetch('/cards/create', { method: 'POST', body: JSON.stringify(item) })
-            added += 1
-          } catch (err) {
-            if (err.code === 'DUPLICATE_CARD') dup += 1
-            else failed += 1
-          }
-        }
-        setSubmitting(false)
-        onNotify(`示例卡导入完成：新增 ${added} 张，已存在 ${dup} 张${failed > 0 ? `，失败 ${failed} 张` : ''}`)
-        await fetchQueue()
-        await onOverviewChanged()
       }
 
       return h(
@@ -1540,7 +1430,7 @@ window.__ModuleLoader__.load({
                 { className: 'zw-row', style: { marginBottom: 8 } },
                 h(
                   'select',
-                  { className: 'zw-input', value: batchCourse, onChange: (e) => setBatchCourse(e.target.value) },
+                  { className: 'zw-input', value: batchCourse, disabled: submitting, onChange: (e) => { setBatchCourse(e.target.value); setSplitFallback('') } },
                   (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
                 ),
                 h('input', { className: 'zw-input', placeholder: '默认章节标签（如：第二章·审美活动）', value: batchTag, onChange: (e) => setBatchTag(e.target.value), style: { flex: 1 } }),
@@ -1550,7 +1440,7 @@ window.__ModuleLoader__.load({
                 rows: 4,
                 placeholder: '把教材/笔记/考纲段落直接贴在这里，点下方蓝色按钮，AI 自动拆成一卡一考点并直接入库…',
                 value: sourceMaterial,
-                onChange: (e) => setSourceMaterial(e.target.value),
+                disabled: submitting, onChange: (e) => { setSourceMaterial(e.target.value); setSplitFallback('') },
                 style: { marginBottom: 8 },
               }),
               h(
@@ -1559,6 +1449,7 @@ window.__ModuleLoader__.load({
                 h('button', { className: 'zw-btn zw-btn-primary', type: 'button', disabled: submitting, onClick: handleAiSplitAndImport }, submitting ? 'AI 正在拆卡入库…' : 'AI 一键拆卡并直接入库'),
                 h('button', { className: 'zw-btn', type: 'button', disabled: submitting, onClick: handleSplitMaterialPrompt }, '兜底：仅复制指令'),
               ),
+              h(ManualCopy, { text: splitFallback }),
               h(
                 'details',
                 { style: { marginTop: 6 } },
@@ -1864,10 +1755,7 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'zw-card' },
                     h('div', { className: 'zw-card-title' }, (queue.globalTotalCards ?? queue.totalCards) === 0 ? '当前学习区还没有背诵卡' : '太棒了，当前筛选下到期卡片已全部清空！'),
-                    h('p', { className: 'zw-sub', style: { marginBottom: 12 } }, (queue.globalTotalCards ?? queue.totalCards) === 0 ? '你可以点上方「+ 新增背诵卡」，或导入 5 张单考点示例卡快速体验。' : '勾选上方「显示未到期卡片」可提前复习，或继续去今日驾驶舱打卡。'),
-                    (queue.globalTotalCards ?? queue.totalCards) === 0
-                      ? h('button', { className: 'zw-btn zw-btn-primary', disabled: submitting, onClick: handleSeedSamples }, '导入 5 张单考点示例卡')
-                      : null,
+                    h('p', { className: 'zw-sub', style: { marginBottom: 12 } }, (queue.globalTotalCards ?? queue.totalCards) === 0 ? '你可以点上方「+ 新增背诵卡」添加第一张卡。' : '勾选上方「显示未到期卡片」可提前复习，或继续去今日驾驶舱打卡。'),
                   ),
       )
     }
@@ -1877,7 +1765,7 @@ window.__ModuleLoader__.load({
       const [statusFilter, setStatusFilter] = useState('')
       const [typeFilter, setTypeFilter] = useState('')
       const [keyword, setKeyword] = useState('')
-      const [listData, setListData] = useState({ items: [], summary: { total: 0, pending: 0, reviewing: 0, mastered: 0 }, warnings: [] })
+      const [listData, setListData] = useState({ items: [], summary: { total: 0, pending: 0, reviewing: 0, mastered: 0, unmastered: 0 }, warnings: [] })
       const [loading, setLoading] = useState(true)
       const [loadError, setLoadError] = useState(null)
       const [busy, setBusy] = useState(false)
@@ -2068,22 +1956,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function handleVariantPrompt(m) {
-        setBusy(true)
-        try {
-          const res = await apiFetch('/prompts/build', {
-            method: 'POST',
-            body: JSON.stringify({ action: 'variant_question', mistakeId: m.mistakeId }),
-          })
-          const copied = await copyText(res.prompt)
-          onNotify(copied ? '已复制「生成 2 道同类变式题」指令，粘贴给 DSH 助教即可开练' : '指令已生成')
-        } catch (err) {
-          onNotify(`生成变式题指令失败：${err.message}`)
-        } finally {
-          setBusy(false)
-        }
-      }
-
       function handleExportPrint(mode) {
         const qs = new URLSearchParams()
         qs.set('mode', mode)
@@ -2092,24 +1964,6 @@ window.__ModuleLoader__.load({
         if (typeFilter) qs.set('questionType', typeFilter)
         if (keyword.trim()) qs.set('q', keyword.trim())
         window.open(`${API}/mistakes/export?${qs.toString()}`, '_blank', 'noopener,noreferrer')
-      }
-
-      async function handleSeedMistakes() {
-        setBusy(true)
-        let added = 0
-        let failed = 0
-        for (const item of SAMPLE_MISTAKES) {
-          try {
-            await apiFetch('/mistakes/create', { method: 'POST', body: JSON.stringify(item) })
-            added += 1
-          } catch {
-            failed += 1
-          }
-        }
-        setBusy(false)
-        onNotify(`示例错题导入完成：成功 ${added} 条${failed > 0 ? `，失败 ${failed} 条` : ''}`)
-        await fetchMistakes()
-        await onOverviewChanged()
       }
 
       const { summary } = listData
@@ -2207,9 +2061,6 @@ window.__ModuleLoader__.load({
                   'div',
                   { className: 'zw-card' },
                   h('div', { className: 'zw-card-title' }, summary.total === 0 ? '当前学习区还没有错题记录' : '没有符合筛选条件的错题'),
-                  summary.total === 0
-                    ? h('button', { className: 'zw-btn zw-btn-primary', disabled: busy, onClick: handleSeedMistakes }, '导入 2 条自考示例错题')
-                    : null,
                 )
               : listData.items.map((m) =>
                   h(
@@ -3325,10 +3176,12 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // DSH 客户端独立加载，规则与 quiz-engine.js 的 extractOptionLetterFromText 同步。
+    const OPTION_PREFIX = /^([A-F])[.、．:：)）\s]/i
     function extractOptionLetter(optText, idx) {
-      const m = String(optText || '').trim().match(/^([A-F])[\.、\s:：)]/i)
+      const m = String(optText || '').trim().match(OPTION_PREFIX)
       if (m) return m[1].toUpperCase()
-      return String.fromCharCode(65 + idx)
+      return idx < 6 ? String.fromCharCode(65 + idx) : ''
     }
 
     function normalizeClientLetters(raw) {
@@ -3572,16 +3425,8 @@ window.__ModuleLoader__.load({
       async function handleExportPaperJson(paperId) {
         try {
           const res = await apiFetch(`/exam-papers/detail?paperId=${encodeURIComponent(paperId)}`)
-          const blob = new Blob([`${JSON.stringify(res.paper, null, 2)}\n`], { type: 'application/json; charset=utf-8' })
-          const url = URL.createObjectURL(blob)
-          const a = document.createElement('a')
           const safe = String(res.paper.title || paperId).replace(/[\\/:*?"<>|]/g, '_')
-          a.href = url
-          a.download = `${safe}.exam-paper.json`
-          document.body.appendChild(a)
-          a.click()
-          a.remove()
-          setTimeout(() => URL.revokeObjectURL(url), 10000)
+          downloadJson(res.paper, `${safe}.exam-paper.json`)
           onNotify('已导出标准真题卷 JSON')
         } catch (err) {
           onNotify(`导出真题卷失败：${err.message}`)
@@ -4352,7 +4197,7 @@ window.__ModuleLoader__.load({
                 'select',
                 { className: 'zw-input', value: source, onChange: (e) => setSource(e.target.value) },
                 h('option', { value: 'local_cards' }, '离线 · 从背诵卡抽考（优先木桶短板）'),
-                h('option', { value: 'local_mistakes' }, '离线 · 待复盘错题回炉重做卷'),
+                h('option', { value: 'local_mistakes' }, '离线 · 未掌握错题回炉重做卷'),
                 h('option', { value: 'ai_weakest' }, 'AI · 专攻木桶最弱考点出卷'),
                 h('option', { value: 'ai_course' }, 'AI · 按科目考纲全真出卷'),
                 h('option', { value: 'ai_exam_mimic' }, 'AI · 仿照知识库真题卷出新题'),
@@ -4800,6 +4645,121 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function renderInlineMd(str, keyPrefix = 'in') {
+      const s = String(str || '')
+      const nodes = []
+      const re = /(\*\*([^*]+)\*\*|`([^`]+)`)/g
+      let last = 0
+      let idx = 0
+      let m
+      while ((m = re.exec(s)) !== null) {
+        if (m.index > last) nodes.push(s.slice(last, m.index))
+        if (m[2] !== undefined) {
+          nodes.push(h('strong', { key: `${keyPrefix}-b-${idx++}`, style: { color: '#c7d2fe', fontWeight: 700 } }, m[2]))
+        } else if (m[3] !== undefined) {
+          nodes.push(h('code', { key: `${keyPrefix}-c-${idx++}`, style: { padding: '1px 5px', borderRadius: 4, background: 'rgba(99,102,241,0.16)', fontSize: '0.92em' } }, m[3]))
+        }
+        last = re.lastIndex
+      }
+      if (last < s.length) nodes.push(s.slice(last))
+      return nodes.length > 0 ? nodes : s
+    }
+
+    function RichMarkdownView({ text }) {
+      const lines = String(text || '').replace(/\r\n/g, '\n').split('\n')
+      const blocks = []
+      let i = 0
+      while (i < lines.length) {
+        const line = lines[i].trim()
+        if (!line || /^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
+          i += 1
+          continue
+        }
+        const heading = line.match(/^(#{1,3})\s+(.+)$/)
+        if (heading) {
+          const level = heading[1].length
+          blocks.push(
+            h(
+              'div',
+              {
+                key: `h-${i}`,
+                style: {
+                  fontWeight: 700,
+                  fontSize: level === 1 ? 15 : 13.5,
+                  marginTop: blocks.length > 0 ? 12 : 0,
+                  marginBottom: 6,
+                  paddingLeft: 8,
+                  borderLeft: '3px solid #6366f1',
+                  lineHeight: 1.4,
+                },
+              },
+              renderInlineMd(heading[2], `h-${i}`),
+            ),
+          )
+          i += 1
+          continue
+        }
+        if (line.startsWith('|') && line.endsWith('|')) {
+          const tableRows = []
+          while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+            const cells = lines[i].trim().slice(1, -1).split('|').map((c) => c.trim())
+            if (!cells.every((c) => /^:?-+:?$/.test(c))) tableRows.push(cells)
+            i += 1
+          }
+          if (tableRows.length > 0) {
+            blocks.push(
+              h(
+                'table',
+                {
+                  key: `t-${i}`,
+                  style: { width: '100%', borderCollapse: 'collapse', fontSize: 12.5, margin: '8px 0' },
+                },
+                h(
+                  'thead',
+                  null,
+                  h(
+                    'tr',
+                    null,
+                    tableRows[0].map((c, ci) =>
+                      h('th', { key: ci, style: { textAlign: 'left', padding: '5px 8px', borderBottom: '1px solid rgba(128,128,128,0.35)' } }, renderInlineMd(c, `th-${i}-${ci}`)),
+                    ),
+                  ),
+                ),
+                h(
+                  'tbody',
+                  null,
+                  tableRows.slice(1).map((row, ri) =>
+                    h(
+                      'tr',
+                      { key: ri },
+                      row.map((c, ci) =>
+                        h('td', { key: ci, style: { padding: '5px 8px', borderBottom: '1px solid rgba(128,128,128,0.16)' } }, renderInlineMd(c, `td-${i}-${ri}-${ci}`)),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          }
+          continue
+        }
+        if (/^([-*•]|\d+[.、)])\s+/.test(line)) {
+          const listItems = []
+          const isOrdered = /^\d+[.、)]\s+/.test(line)
+          while (i < lines.length && /^([-*•]|\d+[.、)])\s+/.test(lines[i].trim())) {
+            const itemText = lines[i].trim().replace(/^([-*•]|\d+[.、)])\s+/, '')
+            listItems.push(h('li', { key: `li-${i}`, style: { marginBottom: 5, lineHeight: 1.6 } }, renderInlineMd(itemText, `li-${i}`)))
+            i += 1
+          }
+          blocks.push(h(isOrdered ? 'ol' : 'ul', { key: `ul-${i}`, style: { margin: '4px 0 8px', paddingLeft: 20 } }, listItems))
+          continue
+        }
+        blocks.push(h('p', { key: `p-${i}`, style: { margin: '0 0 6px', lineHeight: 1.65 } }, renderInlineMd(line, `p-${i}`)))
+        i += 1
+      }
+      return h('div', { style: { fontSize: 13.5 } }, blocks)
+    }
+
     function AnalyticsDashboardCard({ courses, refreshTick, onNotify }) {
       const [days, setDays] = useState(90)
       const [courseFilter, setCourseFilter] = useState('')
@@ -5046,9 +5006,22 @@ window.__ModuleLoader__.load({
                 diagnosis
                   ? h(
                       'div',
-                      { style: { marginTop: 12 } },
-                      h('div', { className: 'zw-prompt-box', style: { maxHeight: 'none' } }, diagnosis),
-                      h('button', { type: 'button', className: 'zw-btn', style: { marginTop: 6 }, onClick: () => setDiagnosis('') }, '收起 AI 诊断'),
+                      {
+                        style: {
+                          marginTop: 12,
+                          padding: '14px 16px',
+                          borderRadius: 10,
+                          border: '1px solid rgba(99,102,241,0.32)',
+                          background: 'rgba(99,102,241,0.06)',
+                        },
+                      },
+                      h(
+                        'div',
+                        { className: 'zw-row', style: { justifyContent: 'space-between', marginBottom: 10 } },
+                        h('strong', { style: { fontSize: 13.5 } }, '✨ AI 阶段复盘诊断报告'),
+                        h('button', { type: 'button', className: 'zw-btn', style: { padding: '2px 8px', fontSize: 11.5 }, onClick: () => setDiagnosis('') }, '收起'),
+                      ),
+                      h(RichMarkdownView, { text: diagnosis }),
                     )
                   : null,
               )
@@ -5280,15 +5253,7 @@ window.__ModuleLoader__.load({
       }
 
       function handleExportJson() {
-        const blob = new Blob([`${JSON.stringify(profile, null, 2)}\n`], { type: 'application/json; charset=utf-8' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `${profile.profileId || 'study'}.profile.json`
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-        setTimeout(() => URL.revokeObjectURL(url), 10000)
+        downloadJson(profile, `${profile.profileId || 'study'}.profile.json`)
         onNotify('已导出 study-profile.json 配置包')
       }
 
@@ -5455,7 +5420,12 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'zw-row', style: { marginBottom: 8 } },
-                h('input', { className: 'zw-input', type: 'date', value: aiExamDate, onChange: (e) => setAiExamDate(e.target.value) }),
+                h(
+                  'label',
+                  { className: 'zw-row', style: { fontSize: 12.5 } },
+                  h('span', { className: 'zw-sub' }, '目标考试日期（可选）：'),
+                  h('input', { className: 'zw-input', type: 'date', value: aiExamDate, onChange: (e) => setAiExamDate(e.target.value) }),
+                ),
                 h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy || !aiGoal.trim(), onClick: handleAiGenerate }, busy ? 'AI 生成中…' : '生成新方案草案'),
               ),
               aiDraft
@@ -5657,17 +5627,6 @@ window.__ModuleLoader__.load({
         }
       }, [timer.running, timer.mode, timer.autoSubmitted, rawElapsedSec, handleSaveFocus])
 
-      async function handleInitTemplate() {
-        try {
-          await apiFetch('/profile/init', { method: 'POST', body: JSON.stringify({ templateId: 'zhejiang-chinese-202704' }) })
-          flash('已初始化浙江汉语言 2027.4 自考配置')
-          await handleManualRefresh()
-          emitWorkbenchUpdated()
-        } catch (err) {
-          flash(`初始化失败：${err.message}`)
-        }
-      }
-
       async function handleToggleOvertime() {
         try {
           const next = !data.today.overtimeMode
@@ -5739,7 +5698,7 @@ window.__ModuleLoader__.load({
           toast ? h('div', { className: 'zw-toast', role: 'status', 'aria-live': 'polite' }, toast) : null,
         )
 
-      if (loading && !data) return wrap('正在加载自考工作台…')
+      if (loading && !data) return wrap('正在加载学习工作台…')
 
       if (error) {
         return wrap(
@@ -5784,7 +5743,7 @@ window.__ModuleLoader__.load({
             ['today', T('tabToday')],
             ['lessons', '🎓 课程精讲'],
             ['cards', `${T('tabCards')} (${data.reviewSummary?.dueToday ?? 0})`],
-            ['mistakes', `${T('tabMistakes')} (${data.mistakesSummary?.pending ?? 0})`],
+            ['mistakes', `${T('tabMistakes')} (待复盘 ${data.mistakesSummary?.pending ?? 0})`],
             ['quiz', T('tabQuiz')],
             ['kb', T('tabKb')],
             ['plan', T('tabPlan')],
@@ -5863,16 +5822,6 @@ window.__ModuleLoader__.load({
                     ),
               ),
               h(FocusTimerCard, { courses: profile.courses, timer, setTimer, elapsedSec, onSave: handleSaveFocus, saving: savingFocus }),
-              h(AssistantPromptsCard, {
-                courses: profile.courses,
-                tutorStyle: data.preferences?.tutorStyle || 'direct',
-                prefSaving,
-                onChangeTutorStyle: (style) => {
-                  const found = TUTOR_STYLE_OPTIONS.find(([k]) => k === style)
-                  handleUpdatePreferences({ tutorStyle: style }, `助教风格已切换为「${found ? found[1] : style}」`)
-                },
-                onNotify: flash,
-              }),
             )
           : null,
         tab === 'lessons' ? h(LessonsTab, { courses: profile.courses, initial: lessonSeed, weakest: data.masterySummary?.weakestTopics || [], onNotify: flash, onOverviewChanged: loadAfterMutation }) : null,
@@ -6120,40 +6069,79 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ComposerDockCapsule(slotProps) {
-      const [summary, setSummary] = useState(null)
-      const [openPopover, setOpenPopover] = useState(false)
-      const [copyTip, setCopyTip] = useState('')
-      const lastFetchRef = useRef(0)
-      const summaryReqSeqRef = useRef(0)
+    function findWorkbenchPanelButton() {
+      const navRoots = document.querySelectorAll('aside, nav, [role="navigation"]')
+      for (const navRoot of navRoots) {
+        const btn = navRoot.querySelector(`button[data-panel-id="${PANEL_ID}"], button[aria-label="${T('panel')}"], button[title="${T('panel')}"]`)
+        if (btn && !btn.disabled && btn.offsetParent !== null && typeof btn.click === 'function') {
+          return btn
+        }
+      }
+      const byPanel = document.querySelector(`button[data-panel-id="${PANEL_ID}"]`)
+      if (byPanel && !byPanel.disabled && byPanel.offsetParent !== null && typeof byPanel.click === 'function') {
+        return byPanel
+      }
+      return null
+    }
 
-      const fetchSummary = useCallback(async (force = false) => {
-        const now = Date.now()
-        if (!force && now - lastFetchRef.current < 30000) return
-        lastFetchRef.current = now
-        const reqId = ++summaryReqSeqRef.current
-        try {
-          const d = await apiFetch('/dock-summary')
-          if (reqId !== summaryReqSeqRef.current) return
-          setSummary(d)
-        } catch {
-          // 胶囊内静默容错，绝不干扰对话输入框
+    let dockRequest = null
+    let lastDockFetch = 0
+    const dockListeners = new Set()
+
+    function requestDockSummary(afterMutation = false) {
+      // 写操作后必须重新读取，旧请求即使晚返回也不能覆盖新数据。
+      if (dockRequest && !afterMutation) return dockRequest
+      lastDockFetch = Date.now()
+      const request = apiFetch('/dock-summary').then((data) => {
+        if (request === dockRequest) {
+          for (const notify of dockListeners) notify(data)
+        }
+        return data
+      }).finally(() => {
+        if (request === dockRequest) dockRequest = null
+      })
+      dockRequest = request
+      return request
+    }
+
+    function refreshDockSummary() {
+      requestDockSummary().catch(() => {})
+    }
+
+    function onDockUpdated() {
+      requestDockSummary(true).catch(() => {})
+    }
+
+    function onDockVisible() {
+      if (document.visibilityState === 'visible' && Date.now() - lastDockFetch >= 30000) refreshDockSummary()
+    }
+
+    function useDockSummary() {
+      const [summary, setSummary] = useState(null)
+      useEffect(() => {
+        dockListeners.add(setSummary)
+        if (dockListeners.size === 1) {
+          window.addEventListener('zikao-workbench:updated', onDockUpdated)
+          document.addEventListener('visibilitychange', onDockVisible)
+        }
+        refreshDockSummary()
+        return () => {
+          dockListeners.delete(setSummary)
+          if (!dockListeners.size) {
+            window.removeEventListener('zikao-workbench:updated', onDockUpdated)
+            document.removeEventListener('visibilitychange', onDockVisible)
+          }
         }
       }, [])
+      return summary
+    }
 
-      useEffect(() => {
-        fetchSummary(true)
-        const onUpdated = () => fetchSummary(true)
-        const onVisible = () => {
-          if (document.visibilityState === 'visible') fetchSummary(false)
-        }
-        window.addEventListener('zikao-workbench:updated', onUpdated)
-        document.addEventListener('visibilitychange', onVisible)
-        return () => {
-          window.removeEventListener('zikao-workbench:updated', onUpdated)
-          document.removeEventListener('visibilitychange', onVisible)
-        }
-      }, [fetchSummary])
+    function ComposerDockCapsule(slotProps) {
+      const summary = useDockSummary()
+      const [openPopover, setOpenPopover] = useState(false)
+      const [copyTip, setCopyTip] = useState('')
+      const [dockFallback, setDockFallback] = useState('')
+      const [copying, setCopying] = useState(false)
 
       if (!summary || !summary.initialized) return null
 
@@ -6167,18 +6155,10 @@ window.__ModuleLoader__.load({
             const ret = slotProps.onSelectPanel(PANEL_ID)
             if (ret !== false) return true
           }
-          const byId = document.querySelector(`[data-panel-id="${PANEL_ID}"]`)
-          if (byId && byId.offsetParent !== null && typeof byId.click === 'function') {
-            byId.click()
+          const button = findWorkbenchPanelButton()
+          if (button) {
+            button.click()
             return true
-          }
-          const navRoot = document.querySelector('aside, nav, [role="navigation"]')
-          if (navRoot) {
-            const navBtn = navRoot.querySelector(`button[aria-label="${T('panel')}"], button[title="${T('panel')}"]`)
-            if (navBtn && navBtn.offsetParent !== null && typeof navBtn.click === 'function') {
-              navBtn.click()
-              return true
-            }
           }
         } catch {
           // fallback to popover
@@ -6193,17 +6173,23 @@ window.__ModuleLoader__.load({
       }
 
       async function handleQuickPrompt() {
+        setCopying(true)
+        setDockFallback('')
+        setCopyTip('')
         try {
           const res = await apiFetch('/prompts/build', {
             method: 'POST',
             body: JSON.stringify({ action: 'teach_today' }),
           })
           const ok = await copyText(res.prompt)
-          setCopyTip(ok ? '已复制今日考点指令，直接粘贴发送' : '已生成指令，请切到工作台查看')
+          setDockFallback(ok ? '' : res.prompt)
+          setCopyTip(ok ? '已复制今日考点指令，直接粘贴发送' : '')
           setTimeout(() => setCopyTip(''), 2500)
         } catch {
           setCopyTip('生成失败')
           setTimeout(() => setCopyTip(''), 2000)
+        } finally {
+          setCopying(false)
         }
       }
 
@@ -6235,48 +6221,18 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'zw-row' },
-                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', style: { fontSize: 12 }, onClick: handleQuickPrompt }, '复制今日助教指令'),
-                h('button', { type: 'button', className: 'zw-btn', style: { fontSize: 12 }, onClick: () => fetchSummary(true) }, '刷新'),
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', style: { fontSize: 12 }, disabled: copying, onClick: handleQuickPrompt }, '复制今日助教指令'),
+                h('button', { type: 'button', className: 'zw-btn', style: { fontSize: 12 }, onClick: refreshDockSummary }, '刷新'),
               ),
               copyTip ? h('div', { className: 'zw-sub', style: { marginTop: 6, color: '#4f46e5' } }, copyTip) : null,
+              h(ManualCopy, { text: dockFallback }),
             )
           : null,
       )
     }
 
     function SidebarBadgeIcon() {
-      const [summary, setSummary] = useState(null)
-      const lastFetchRef = useRef(0)
-      const reqSeqRef = useRef(0)
-
-      const fetchSummary = useCallback(async (force = false) => {
-        const now = Date.now()
-        if (!force && now - lastFetchRef.current < 30000) return
-        lastFetchRef.current = now
-        const reqId = ++reqSeqRef.current
-        try {
-          const d = await apiFetch('/dock-summary')
-          if (reqId !== reqSeqRef.current) return
-          setSummary(d)
-        } catch {
-          // 静默容错，不影响侧栏图标渲染
-        }
-      }, [])
-
-      useEffect(() => {
-        fetchSummary(true)
-        const onUpdated = () => fetchSummary(true)
-        const onVisible = () => {
-          if (document.visibilityState === 'visible') fetchSummary(false)
-        }
-        window.addEventListener('zikao-workbench:updated', onUpdated)
-        document.addEventListener('visibilitychange', onVisible)
-        return () => {
-          window.removeEventListener('zikao-workbench:updated', onUpdated)
-          document.removeEventListener('visibilitychange', onVisible)
-        }
-      }, [fetchSummary])
-
+      const summary = useDockSummary()
       const due = summary?.initialized ? Number(summary.dueToday || 0) : 0
       const tip = summary?.initialized
         ? `${T('panel')} · 到期 ${due} 卡 · 连打 ${summary.streakDays || 0} 天`
@@ -6354,22 +6310,7 @@ window.__ModuleLoader__.load({
         window.addEventListener('pointerdown', onUserNav, { capture: true, once: true })
         window.addEventListener('keydown', onUserNav, { capture: true, once: true })
 
-        const findSidebarButton = () => {
-          const navRoots = document.querySelectorAll('aside, nav, [role="navigation"]')
-          for (const navRoot of navRoots) {
-            const btn = navRoot.querySelector(`button[data-panel-id="${PANEL_ID}"], button[aria-label="${T('panel')}"], button[title="${T('panel')}"]`)
-            if (btn && !btn.disabled && btn.offsetParent !== null && typeof btn.click === 'function') {
-              return btn
-            }
-          }
-          const byPanel = document.querySelector(`button[data-panel-id="${PANEL_ID}"]`)
-          if (byPanel && !byPanel.disabled && byPanel.offsetParent !== null && typeof byPanel.click === 'function') {
-            return byPanel
-          }
-          return null
-        }
-
-        apiFetch('/dock-summary')
+        requestDockSummary()
           .then((summary) => {
             if (stopped || userInteracted || summary?.initialized !== true || summary?.openWorkbenchOnStart !== true) return
             const deadline = Date.now() + 3000
@@ -6380,7 +6321,7 @@ window.__ModuleLoader__.load({
               } catch {
                 return
               }
-              const target = findSidebarButton()
+              const target = findWorkbenchPanelButton()
               if (target) {
                 try {
                   window.sessionStorage.setItem(AUTO_KEY, '1')

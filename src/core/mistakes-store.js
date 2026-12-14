@@ -1,3 +1,4 @@
+import { escapeHtml } from './html.js'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { readJsonIfExists, updateFileAtomic, withFileLock } from './atomic-fs.js'
@@ -252,12 +253,10 @@ export async function loadMistakes(root, profile, filters = {}) {
     )
   }
 
-  const summary = {
-    total: parsed.length,
-    pending: parsed.filter((m) => m.status === 'pending').length,
-    reviewing: parsed.filter((m) => m.status === 'reviewing').length,
-    mastered: parsed.filter((m) => m.status === 'mastered').length,
-  }
+  // 筛选只改变列表。待复盘只计 pending，未掌握还包括重做中。
+  const summary = { total: parsed.length, pending: 0, reviewing: 0, mastered: 0, unmastered: 0 }
+  for (const { status } of parsed) summary[status] += 1
+  summary.unmastered = summary.pending + summary.reviewing
 
   return { items: filtered, allItems: parsed, summary, warnings }
 }
@@ -552,14 +551,6 @@ export async function convertMistakeToCard(root, profile, input) {
   })
 
   return { mistakeId, alreadyConverted: false, card }
-}
-
-function escapeHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
 }
 
 /**

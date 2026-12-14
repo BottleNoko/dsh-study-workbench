@@ -649,3 +649,11 @@ export function parseAiProfileDraft(rawText, root = null, todayStr = formatLocal
 
   return validateProfile(candidate, root)
 }
+
+export async function requireProfile(root) {
+  const profile = await readProfile(root)
+  if (!profile) {
+    throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+  }
+  return profile
+}

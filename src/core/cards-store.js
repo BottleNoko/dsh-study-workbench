@@ -49,70 +49,14 @@ function decodeCardAnswerLine(line, isFirstLine) {
  *   A: 答案（可多行，支持转义控制行完整往返）
  */
 export function parseCardsMarkdown(markdown, courseCode, courseName = '') {
-  const lines = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+  const { blocks } = scanCardBlocksWithOffsets(markdown, courseCode, courseName)
   const cards = []
   const seenIds = new Set()
-
-  let currentTag = '未分类'
-  let currentQ = null
-  let currentALines = []
-
-  const flush = () => {
-    if (currentQ === null) return
-    const question = currentQ.trim()
-    const answer = currentALines
-      .map((line, idx) => decodeCardAnswerLine(line, idx === 0))
-      .join('\n')
-      .trim()
-    if (question) {
-      const cardId = computeCardId(courseCode, question)
-      if (!seenIds.has(cardId)) {
-        seenIds.add(cardId)
-        cards.push({
-          cardId,
-          courseCode,
-          courseName,
-          tag: currentTag,
-          question,
-          answer,
-        })
-      }
-    }
-    currentQ = null
-    currentALines = []
+  for (const { cardId, tag, question, answer } of blocks) {
+    if (seenIds.has(cardId)) continue
+    seenIds.add(cardId)
+    cards.push({ cardId, courseCode, courseName, tag, question, answer })
   }
-
-  for (const line of lines) {
-    const headingMatch = line.match(/^##\s+(.+?)\s*$/)
-    if (headingMatch) {
-      flush()
-      currentTag = headingMatch[1].trim() || '未分类'
-      continue
-    }
-
-    const qMatch = line.match(/^Q\s*[:：]\s*(.*)$/)
-    if (qMatch) {
-      flush()
-      currentQ = qMatch[1]
-      currentALines = []
-      continue
-    }
-
-    const aMatch = line.match(/^A\s*[:：]\s*(.*)$/)
-    if (aMatch && currentQ !== null && currentALines.length === 0) {
-      currentALines.push(aMatch[1])
-      continue
-    }
-
-    if (currentQ !== null && currentALines.length > 0) {
-      if (line.startsWith('# ')) {
-        flush()
-      } else {
-        currentALines.push(line)
-      }
-    }
-  }
-  flush()
   return cards
 }
 
@@ -381,7 +325,7 @@ export async function batchCreateCards(root, profile, input) {
 }
 
 /**
- * 按原始字节偏移扫描所有卡片块（不丢失任何手写注释、空行、CRLF 或重复题干卡片，解决 P0-01）。
+ * 按原始字符串偏移扫描所有卡片块（不丢失任何手写注释、空行、CRLF 或重复题干卡片，解决 P0-01）。
  */
 function scanCardBlocksWithOffsets(raw, courseCode, courseName = '') {
   const src = String(raw || '')
@@ -398,8 +342,6 @@ function scanCardBlocksWithOffsets(raw, courseCode, courseName = '') {
       text: src.slice(pos, end),
       start: pos,
       end: end + eolLen,
-      contentEnd: end,
-      eol: src.slice(end, end + eolLen),
     })
     pos = end + eolLen
   }

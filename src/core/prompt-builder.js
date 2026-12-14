@@ -61,7 +61,7 @@ function pickTargetCourse(profile, today, courseCode) {
 }
 
 /**
- * 生成可直接发送给 DSH 自考助教的标准化指令。
+ * 生成可直接发送给 DSH 备考助教的标准化指令。
  */
 export function buildAssistantPrompt({
   action,
@@ -81,7 +81,7 @@ export function buildAssistantPrompt({
   const resolvedStyle = resolveTutorStyle(tutorStyle)
   const styleLine = TUTOR_STYLES[resolvedStyle].instruction
   const course = pickTargetCourse(profile, today, courseCode)
-  const header = `【自考工作台上下文】${today.date}（${today.weekdayCN} / W${today.weekNo}），距「${profile.examTarget.label}」还有 ${today.daysToExam} 天；今日已专注 ${today.focusMinutes} 分钟，到期背诵卡 ${dueCount} 张，待复盘错题 ${pendingMistakes.length} 道。`
+  const header = `【学习工作台上下文】${today.date}（${today.weekdayCN} / W${today.weekNo}），距「${profile.examTarget.label}」还有 ${today.daysToExam} 天；今日已专注 ${today.focusMinutes} 分钟，到期背诵卡 ${dueCount} 张，待复盘错题 ${pendingMistakes.length} 道。`
 
   if (action === 'variant_question') {
     if (!mistake) {
@@ -108,7 +108,7 @@ export function buildAssistantPrompt({
     }
     return [
       `请把下面这段「${course.code} ${course.name}」的教材/考纲内容，拆成 **一卡只问 1 个具体知识点** 的原子背诵卡（每张答案 1~2 句带采分关键词，绝不把 3 个考点塞进同一张卡）：`,
-      '请严格按以下格式输出（方便我直接一键批量导入自考工作台）：',
+      '请严格按以下格式输出（方便我直接一键批量导入学习工作台）：',
       '```markdown',
       '## 章节或模块标签',
       'Q: 问题一句话（只问一个点）',
@@ -123,7 +123,7 @@ export function buildAssistantPrompt({
     return [
       header,
       styleLine,
-      `请作为我的自考助教，按「五段式」讲今天「${course.code} ${course.name}」的核心考点：`,
+      `请作为我的备考助教，按「五段式」讲今天「${course.code} ${course.name}」的核心考点：`,
       '1. 考纲定位（必考/理解/了解 + 章节）；',
       '2. 一句话框架；',
       '3. 教材口径展开要点（给采分关键词）；',
@@ -137,7 +137,7 @@ export function buildAssistantPrompt({
     return [
       header,
       styleLine,
-      `请按自考真实题型，针对「${course.code} ${course.name}」当前进度出 3 道题（例如 2 道单选/多选 + 1 道名词解释或简答）：`,
+      `请按目标考试的真实题型，针对「${course.code} ${course.name}」当前进度出 3 道题（例如 2 道单选/多选 + 1 道名词解释或简答）：`,
       '- 一次只出题，先不要给答案，等我作答；',
       '- 我作答后，请严格按「采分点」逐条批改并指出漏答/错答点；',
       '- 若我有错题，请调用 zikao-workbench CLI（add-mistake）帮我写入错题本（务必把完整原始题目与选项写入 originalQuestion 字段），并把易错考点拆成原子单卡（add-card）。',

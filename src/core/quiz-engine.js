@@ -1,3 +1,4 @@
+import { escapeHtml } from './html.js'
 import { readJsonIfExists, updateFileAtomic } from './atomic-fs.js'
 import { computeCardMasteryScore } from './mastery.js'
 import { getQuizStyleInstruction, getTutorStyleInstruction, resolveTutorStyle } from './prompt-builder.js'
@@ -63,15 +64,6 @@ export const QUIZ_PRESETS = Object.freeze({
     counts: Object.freeze({ single: 15, multiple: 5, term: 4, short: 4 }),
   }),
 })
-
-function escapeHtml(val) {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
 
 export function roundHalfScore(val) {
   return Math.round(Number(val) * 2) / 2
@@ -216,8 +208,8 @@ export function buildAiQuizPrompts({
   return { systemPrompt, userPrompt, title, preset: presetObj.key }
 }
 
-function extractOptionLetterFromText(optText, idx) {
-  const m = String(optText || '').trim().match(/^([A-F])[\.、\s:：)]/i)
+export function extractOptionLetterFromText(optText, idx) {
+  const m = String(optText || '').trim().match(/^([A-F])[.、．:：)）\s]/i)
   if (m) return m[1].toUpperCase()
   return idx < 6 ? String.fromCharCode(65 + idx) : ''
 }
@@ -410,7 +402,7 @@ export function generateLocalQuiz({
   if (source === 'local_mistakes') {
     const pool = mistakes.filter((m) => m.courseCode === course.code && m.status !== 'mastered')
     if (pool.length === 0) {
-      throw new WorkbenchError('QUIZ_SOURCE_EMPTY', `科目 ${course.code} ${course.name} 当前没有待复盘错题可用于重做卷`, 404)
+      throw new WorkbenchError('QUIZ_SOURCE_EMPTY', `科目 ${course.code} ${course.name} 当前没有未掌握错题可用于重做卷`, 404)
     }
     const picked = pool.slice(0, count)
     const items = picked.map((m, idx) => {
@@ -423,7 +415,7 @@ export function generateLocalQuiz({
         stem: m.originalQuestion || `${m.topic}（${m.questionType || '重做题'}）`,
         options: [],
         answer: m.standardAnswer || '（请核对错题本标准答案）',
-        explanation: m.reason ? `历史失分原因：${m.reason}` : '来源：历史待复盘错题',
+        explanation: m.reason ? `历史失分原因：${m.reason}` : '来源：历史未掌握错题',
         sourceCardId: null,
         sourceMistakeId: m.mistakeId,
       }

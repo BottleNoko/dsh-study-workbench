@@ -22,6 +22,7 @@ import {
   listTemplates,
   parseAiProfileDraft,
   readProfile,
+  requireProfile,
   updateDeadlines,
   updateProfileCourses,
   updateProfileMeta,
@@ -103,14 +104,6 @@ function parseOptionalDate(val) {
   return assertStrictDate(val, 'date')
 }
 
-async function requireProfile(root) {
-  const profile = await readProfile(root)
-  if (!profile) {
-    throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
-  }
-  return profile
-}
-
 export async function buildOverviewData(root, todayStr = formatLocalDate()) {
   assertStrictDate(todayStr, 'date')
   const profile = await readProfile(root)
@@ -137,7 +130,7 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
 
   const mistakesByCourse = new Map()
   for (const m of mistakeBundle.allItems) {
-    if (m.status !== 'mastered' && m.courseCode) {
+    if (m.status === 'pending' && m.courseCode) {
       mistakesByCourse.set(m.courseCode, (mistakesByCourse.get(m.courseCode) || 0) + 1)
     }
   }
@@ -659,7 +652,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           sourceText,
         })
         const llmRes = await invokeHostLlm(ctx, {
-          systemPrompt: '你是专业的中国自考学习助教。严格按 `## 标签` + `Q: ...` + `A: ...` 输出原子化单考点背诵卡，不输出多余寒暄。',
+          systemPrompt: '你是专业的学习助教。严格按 `## 标签` + `Q: ...` + `A: ...` 输出原子化单考点背诵卡，不输出多余寒暄。',
           userPrompt,
         })
         const cleaned = llmRes.text.replace(/^```(?:markdown)?\s*/i, '').replace(/\s*```$/i, '').trim()
@@ -684,7 +677,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         const targetMistake = mistakeBundle.allItems.find((m) => m.mistakeId === mistakeId)
         if (!targetMistake) throw new WorkbenchError('MISTAKE_NOT_FOUND', `未找到错题: ${mistakeId}`, 404)
         const userPrompt = [
-          `请针对下面这道自考历史错题，命制 2 道高质量的同类变式题（同考点或同易混维度，换题干角度或换干扰项，避免学生死记原题选项）：`,
+          `请针对下面这道历史错题，命制 2 道高质量的同类变式题（同考点或同易混维度，换题干角度或换干扰项，避免学生死记原题选项）：`,
           `- 课程与题型：${targetMistake.course} · ${targetMistake.questionType}`,
           `- 考点：${targetMistake.topic}`,
           targetMistake.originalQuestion ? `- 原始题目：\n${targetMistake.originalQuestion}` : '',
@@ -706,7 +699,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         ].filter((line) => line !== null).join('\n')
 
         const llmRes = await invokeHostLlm(ctx, {
-          systemPrompt: '你是专业的中国自考出题老师。严格只输出合法 JSON 对象，不输出任何寒暄或使用方式说明。',
+          systemPrompt: '你是专业的备考命题助教。严格只输出合法 JSON 对象，不输出任何寒暄或使用方式说明。',
           userPrompt,
           maxTokens: 2500,
         })

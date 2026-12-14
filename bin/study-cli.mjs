@@ -2,7 +2,7 @@
 import { buildOverviewData } from '../src/api/routes.js'
 import { createCard } from '../src/core/cards-store.js'
 import { createMistake } from '../src/core/mistakes-store.js'
-import { readProfile } from '../src/core/profile-store.js'
+import { requireProfile } from '../src/core/profile-store.js'
 import { assertStrictDate, formatLocalDate } from '../src/core/schedule.js'
 import { applyCheckinTransaction } from '../src/core/state-store.js'
 import { resolveWorkspaceRoot, WorkbenchError } from '../src/core/workspace.js'
@@ -50,10 +50,10 @@ async function main() {
         {
           ok: true,
           usage: [
-            'zikao-cli overview [--root <dir>] [--date YYYY-MM-DD]',
-            'zikao-cli add-mistake [--root <dir>] --json \'{"course":"00037 美学","questionType":"单选","topic":"...","originalQuestion":"...","myAnswer":"...","standardAnswer":"...","reason":"..."}\'',
-            'zikao-cli add-card [--root <dir>] --json \'{"courseCode":"00037","tag":"绪论","question":"...","answer":"..."}\'',
-            'zikao-cli checkin [--root <dir>] --block <blockId> [--done true|false] [--minutes <n>] [--course <code>]',
+            'study-workbench overview [--root <dir>] [--date YYYY-MM-DD]',
+            'study-workbench add-mistake [--root <dir>] --json \'{"course":"00037 美学","questionType":"单选","topic":"...","originalQuestion":"...","myAnswer":"...","standardAnswer":"...","reason":"..."}\'',
+            'study-workbench add-card [--root <dir>] --json \'{"courseCode":"00037","tag":"绪论","question":"...","answer":"..."}\'',
+            'study-workbench checkin [--root <dir>] --block <blockId> [--done true|false] [--minutes <n>] [--course <code>]',
           ],
         },
         null,
@@ -74,8 +74,7 @@ async function main() {
   }
 
   if (command === 'add-mistake') {
-    const profile = await readProfile(root)
-    if (!profile) throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+    const profile = await requireProfile(root)
     const input = parseJsonFlag(flags.json)
     const mistake = await createMistake(root, profile, input)
     console.log(JSON.stringify({ ok: true, data: { mistake } }, null, 2))
@@ -83,8 +82,7 @@ async function main() {
   }
 
   if (command === 'add-card') {
-    const profile = await readProfile(root)
-    if (!profile) throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+    const profile = await requireProfile(root)
     const input = parseJsonFlag(flags.json)
     const card = await createCard(root, profile, input)
     console.log(JSON.stringify({ ok: true, data: { card } }, null, 2))

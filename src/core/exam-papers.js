@@ -3,6 +3,7 @@ import { mkdir, readdir, unlink } from 'node:fs/promises'
 import { readJsonIfExists, updateFileAtomic, withFileLock } from './atomic-fs.js'
 import {
   DEFAULT_QUESTION_SCORE,
+  extractOptionLetterFromText,
   normalizeOptionLetters,
   QUESTION_TYPE_LABEL,
   QUESTION_TYPES,
@@ -86,8 +87,7 @@ function normalizeQuestionType(rawType, { strict = false } = {}) {
 function deriveValidOptionLetters(options) {
   const valid = new Set()
   for (let i = 0; i < options.length && i < LETTERS.length; i += 1) {
-    const m = String(options[i] || '').trim().match(/^([A-F])\s*[.、．:：)）\s]/i)
-    valid.add(m ? m[1].toUpperCase() : LETTERS[i])
+    valid.add(extractOptionLetterFromText(options[i], i))
   }
   return valid
 }

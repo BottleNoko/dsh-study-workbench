@@ -1,12 +1,6 @@
 import { getTutorStyleInstruction, resolveTutorStyle } from './prompt-builder.js'
-import { addDays, assertStrictDate, formatLocalDate } from './schedule.js'
+import { addDays, assertStrictDate, formatLocalDate, isoWeekday } from './schedule.js'
 import { WorkbenchError } from './workspace.js'
-
-function getWeekdayMon1(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  const day = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
-  return day === 0 ? 7 : day
-}
 
 function heatLevel(focusMinutes) {
   if (focusMinutes >= 120) return 4
@@ -67,7 +61,7 @@ export function computeAnalyticsSummary({
 
     heatmap.push({
       date,
-      weekday: getWeekdayMon1(date),
+      weekday: isoWeekday(date),
       focusMinutes,
       completedBlocks,
       overtimeMode,
@@ -190,7 +184,8 @@ export function buildAiDiagnosePrompt({ profile, analytics, masterySummary, tuto
     .join('\n') || '（近期暂无模拟测验记录）'
 
   const systemPrompt = [
-    '你是严谨、数据驱动的备考复盘教练。请严格依据用户提供的本地学习统计数据输出阶段诊断报告，不要写空泛鸡汤。',
+    '你是严谨、结论先行、一眼看懂重点的备考复盘教练。',
+    '输出规范：严格控制在 350 字以内；禁止使用 Markdown 表格（|---|）和 --- 分隔线；不要写客套开场白或空泛鸡汤；每个要点不超过 2 句话，用 **加粗** 突出核心结论与数字。',
     styleInst,
   ].join('')
 
@@ -207,10 +202,15 @@ export function buildAiDiagnosePrompt({ profile, analytics, masterySummary, tuto
     '【最近模拟测验走势】',
     quizLines,
     '',
-    '请输出三部分精炼诊断：',
-    '1. 当前核心瓶颈（直指最拖后腿的 1~2 个短板或失分模式）；',
-    '2. 投入与产出评估（结合专注时长与测验走势）；',
-    '3. 下周 3 条具体、带量化标准的调整动作。',
+    '请严格按以下 3 个二级标题输出精炼诊断（总字数 <= 350 字）：',
+    '## 一句话核心诊断',
+    '（1 句话直指当前最核心的问题与投入产出状态）',
+    '## 关键短板与失分病根',
+    '- 用 2~3 条短句点出最拖后腿的短板或高频错因',
+    '## 下周立刻执行的 3 个量化动作',
+    '1. 具体到科目 + 分钟数/题量 + 验收标准',
+    '2. ...',
+    '3. ...',
   ].join('\n')
 
   return { systemPrompt, userPrompt, tutorStyle: style }

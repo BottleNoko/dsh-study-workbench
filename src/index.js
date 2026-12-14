@@ -1,8 +1,8 @@
 import { buildOverviewData, registerWorkbenchRoutes } from './api/routes.js'
 import { createCard } from './core/cards-store.js'
 import { createMistake } from './core/mistakes-store.js'
-import { readProfile } from './core/profile-store.js'
-import { resolveWorkspaceRoot, WorkbenchError } from './core/workspace.js'
+import { requireProfile } from './core/profile-store.js'
+import { resolveWorkspaceRoot } from './core/workspace.js'
 
 export const name = 'zikao-workbench'
 export const inject = ['connection']
@@ -23,17 +23,16 @@ function registerOptionalTools(ctx, resolveRoot) {
 
   safeRegister({
     name: 'zikao_get_overview',
-    description: '读取自考工作台今日任务、周次、到期背诵卡与待复盘错题概览。',
+    description: '读取学习工作台今日任务、周次、到期背诵卡与待复盘错题概览。',
     execute: async () => buildOverviewData(resolveRoot()),
   })
 
   safeRegister({
     name: 'zikao_add_mistake',
-    description: '将批改后的自考错题结构化追加写入错题本.md。',
+    description: '将批改后的错题结构化追加写入错题本.md。',
     execute: async (input) => {
       const root = resolveRoot()
-      const profile = await readProfile(root)
-      if (!profile) throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+      const profile = await requireProfile(root)
       return createMistake(root, profile, input)
     },
   })
@@ -43,8 +42,7 @@ function registerOptionalTools(ctx, resolveRoot) {
     description: '新增一张单考点原子背诵卡并同步写入对应科目的背诵卡.md。',
     execute: async (input) => {
       const root = resolveRoot()
-      const profile = await readProfile(root)
-      if (!profile) throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+      const profile = await requireProfile(root)
       return createCard(root, profile, input)
     },
   })
