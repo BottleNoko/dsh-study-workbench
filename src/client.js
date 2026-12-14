@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
       tabMistakes: '错题本',
       tabQuiz: '模拟测验',
       tabKb: '本地知识库',
-      tabPlan: '考期与配置',
+      tabPlan: '复盘与配置',
       refresh: '刷新',
     }
     const en = {
@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
       tabMistakes: 'Mistakes',
       tabQuiz: 'Mock Exam',
       tabKb: 'Knowledge Base',
-      tabPlan: 'Plan & Config',
+      tabPlan: 'Analytics & Config',
       refresh: 'Refresh',
     }
 
@@ -3063,6 +3063,688 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function AnalyticsDashboardCard({ courses, refreshTick, onNotify }) {
+      const [days, setDays] = useState(90)
+      const [courseFilter, setCourseFilter] = useState('')
+      const [analytics, setAnalytics] = useState(null)
+      const [loadError, setLoadError] = useState('')
+      const [loading, setLoading] = useState(true)
+      const [diagBusy, setDiagBusy] = useState(false)
+      const [diagnosis, setDiagnosis] = useState('')
+      const reqSeqRef = useRef(0)
+      const diagReqSeqRef = useRef(0)
+
+      useEffect(() => {
+        diagReqSeqRef.current += 1
+        setDiagnosis('')
+        setDiagBusy(false)
+      }, [days, courseFilter, refreshTick])
+
+      const fetchAnalytics = useCallback(async () => {
+        const reqId = ++reqSeqRef.current
+        setLoading(true)
+        setLoadError('')
+        try {
+          const qs = new URLSearchParams({ days: String(days) })
+          if (courseFilter) qs.set('course', courseFilter)
+          const res = await apiFetch(`/analytics?${qs.toString()}`)
+          if (reqId !== reqSeqRef.current) return
+          setAnalytics(res)
+        } catch (err) {
+          if (reqId === reqSeqRef.current) {
+            setAnalytics(null)
+            setLoadError(err.message)
+            onNotify(`加载复盘统计失败：${err.message}`)
+          }
+        } finally {
+          if (reqId === reqSeqRef.current) setLoading(false)
+        }
+      }, [days, courseFilter, onNotify])
+
+      useEffect(() => {
+        fetchAnalytics()
+      }, [fetchAnalytics, refreshTick])
+
+      async function handleAiDiagnose() {
+        if (diagBusy) return
+        const mySeq = ++diagReqSeqRef.current
+        setDiagBusy(true)
+        try {
+          const res = await apiFetch('/analytics/ai-diagnose', {
+            method: 'POST',
+            body: JSON.stringify({ days, courseCode: courseFilter }),
+          })
+          if (mySeq !== diagReqSeqRef.current) return
+          setDiagnosis(res.diagnosis || '')
+          onNotify('AI 阶段性复盘诊断已生成')
+        } catch (err) {
+          if (mySeq === diagReqSeqRef.current) onNotify(`AI 诊断失败：${err.message}`)
+        } finally {
+          if (mySeq === diagReqSeqRef.current) setDiagBusy(false)
+        }
+      }
+
+      const heatColors = [
+        'var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.14))',
+        'rgba(99, 102, 241, 0.28)',
+        'rgba(99, 102, 241, 0.52)',
+        'rgba(79, 70, 229, 0.78)',
+        '#4f46e5',
+      ]
+
+      // 渲染 90 天热力图（纯内联 SVG）
+      const heatmapItems = analytics?.heatmap || []
+      const firstWeekday = heatmapItems[0]?.weekday || 1
+      const padCells = Array.from({ length: firstWeekday - 1 }).map(() => null)
+      const allCells = [...padCells, ...heatmapItems]
+      const totalCols = Math.ceil(allCells.length / 7)
+      const cellSize = 13
+      const cellGap = 3
+      const heatSvgW = Math.max(240, totalCols * (cellSize + cellGap) + 4)
+      const heatSvgH = 7 * (cellSize + cellGap) + 4
+
+      // 渲染测验得分率折线图（纯内联 SVG）
+      const quizPoints = analytics?.quizTrend || []
+      const chartW = 540
+      const chartH = 140
+      const padL = 32
+      const padR = 14
+      const padT = 14
+      const padB = 24
+      const innerW = chartW - padL - padR
+      const innerH = chartH - padT - padB
+      const polylinePts = quizPoints
+        .map((q, idx) => {
+          const x = quizPoints.length === 1 ? padL + innerW / 2 : padL + (idx / (quizPoints.length - 1)) * innerW
+          const y = padT + ((100 - q.accuracyPct) / 100) * innerH
+          return `${x.toFixed(1)},${y.toFixed(1)}`
+        })
+        .join(' ')
+
+      return h(
+        'div',
+        { className: 'zw-card' },
+        h(
+          'div',
+          { className: 'zw-card-title' },
+          h('span', null, '复盘与学习趋势看板（纯本地零依赖 SVG）'),
+          h(
+            'div',
+            { className: 'zw-row' },
+            h(
+              'select',
+              { className: 'zw-input', value: String(days), onChange: (e) => setDays(Number(e.target.value)) },
+              h('option', { value: '30' }, '近 30 天'),
+              h('option', { value: '90' }, '近 90 天'),
+              h('option', { value: '180' }, '近 180 天'),
+            ),
+            h(
+              'select',
+              { className: 'zw-input', value: courseFilter, onChange: (e) => setCourseFilter(e.target.value) },
+              h('option', { value: '' }, '全部科目'),
+              (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
+            ),
+            h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: diagBusy, onClick: handleAiDiagnose }, diagBusy ? '诊断生成中…' : '✨ AI 阶段复盘诊断'),
+          ),
+        ),
+        loading && !analytics
+          ? h('div', { className: 'zw-sub' }, '正在汇总学习数据…')
+          : loadError
+            ? h('div', { className: 'zw-error' }, `加载复盘统计失败：${loadError}`)
+            : analytics
+            ? h(
+                'div',
+                null,
+                h(
+                  'div',
+                  { className: 'zw-grid' },
+                  h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, `${analytics.stats.totalFocusHours}h`), h('div', { className: 'zw-kpi-label' }, `近 ${analytics.days} 天累计专注（${analytics.stats.totalFocusMinutes} 分钟）`)),
+                  h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, `${analytics.stats.activeDays} 天`), h('div', { className: 'zw-kpi-label' }, `活跃学习 · 最长连打 ${analytics.stats.longestStreakDays} 天`)),
+                  h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, analytics.stats.avgQuizAccuracy === null ? '—' : `${analytics.stats.avgQuizAccuracy}%`), h('div', { className: 'zw-kpi-label' }, `模拟测验均分（共 ${analytics.stats.quizCount} 场）`)),
+                  h('div', { className: 'zw-card', style: { marginBottom: 0 } }, h('div', { className: 'zw-kpi-val' }, `${analytics.stats.totalMistakes} 道`), h('div', { className: 'zw-kpi-label' }, `错题累计 · 加班保底 ${analytics.stats.overtimeDays} 天`)),
+                ),
+                h(
+                  'div',
+                  { style: { marginBottom: 14 } },
+                  h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 6 } }, `近 ${analytics.days} 天学习打卡热力图`),
+                  h(
+                    'div',
+                    { style: { overflowX: 'auto', paddingBottom: 4 } },
+                    h(
+                      'svg',
+                      { width: heatSvgW, height: heatSvgH, viewBox: `0 0 ${heatSvgW} ${heatSvgH}`, role: 'img', 'aria-label': '学习打卡热力图' },
+                      allCells.map((cell, idx) => {
+                        if (!cell) return null
+                        const col = Math.floor(idx / 7)
+                        const row = idx % 7
+                        const x = col * (cellSize + cellGap) + 2
+                        const y = row * (cellSize + cellGap) + 2
+                        return h(
+                          'rect',
+                          {
+                            key: cell.date,
+                            x,
+                            y,
+                            width: cellSize,
+                            height: cellSize,
+                            rx: 3,
+                            fill: heatColors[cell.level] || heatColors[0],
+                          },
+                          h('title', null, `${cell.date} · 专注 ${cell.focusMinutes} 分钟 · 打卡 ${cell.completedBlocks} 项${cell.overtimeMode ? '（加班保底）' : ''}`),
+                        )
+                      }),
+                    ),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'zw-grid' },
+                  h(
+                    'div',
+                    { className: 'zw-card', style: { marginBottom: 0 } },
+                    h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 8 } }, '模拟测验正确率走势'),
+                    quizPoints.length === 0
+                      ? h('div', { className: 'zw-sub' }, '暂无模拟测验记录，去「模拟测验」考一场后这里会自动绘制进步曲线。')
+                      : h(
+                          'svg',
+                          { width: '100%', viewBox: `0 0 ${chartW} ${chartH}`, style: { maxHeight: 160 } },
+                          [0, 50, 100].map((v) => {
+                            const y = padT + ((100 - v) / 100) * innerH
+                            return h(
+                              'g',
+                              { key: v },
+                              h('line', { x1: padL, y1: y, x2: chartW - padR, y2: y, stroke: 'rgba(128,128,128,0.22)', strokeDasharray: '3 3' }),
+                              h('text', { x: 4, y: y + 4, fontSize: 10, fill: 'currentColor', opacity: 0.65 }, `${v}%`),
+                            )
+                          }),
+                          quizPoints.length > 1
+                            ? h('polyline', { fill: 'none', stroke: '#4f46e5', strokeWidth: 2.2, points: polylinePts })
+                            : null,
+                          quizPoints.map((q, idx) => {
+                            const x = quizPoints.length === 1 ? padL + innerW / 2 : padL + (idx / (quizPoints.length - 1)) * innerW
+                            const y = padT + ((100 - q.accuracyPct) / 100) * innerH
+                            return h(
+                              'circle',
+                              { key: q.sessionId || idx, cx: x, cy: y, r: 4, fill: '#4f46e5' },
+                              h('title', null, `${q.date} ${q.title}：${q.accuracyPct}%（${q.earnedScore}/${q.totalScore} 分）`),
+                            )
+                          }),
+                        ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'zw-card', style: { marginBottom: 0 } },
+                    h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 8 } }, '高频失分原因 Top 8'),
+                    (analytics.reasonBreakdown || []).length === 0
+                      ? h('div', { className: 'zw-sub' }, '暂无错题失分原因统计。')
+                      : (analytics.reasonBreakdown || []).map((r) =>
+                          h(
+                            'div',
+                            { key: r.reason, style: { marginBottom: 7 } },
+                            h(
+                              'div',
+                              { className: 'zw-row', style: { justifyContent: 'space-between', fontSize: 12 } },
+                              h('span', null, r.reason),
+                              h('strong', null, `${r.count} 次 (${r.pct}%)`),
+                            ),
+                            h('div', { className: 'zw-bar-track' }, h('div', { className: 'zw-bar-fill zw-bar-weak', style: { width: `${Math.max(4, r.pct)}%` } })),
+                          ),
+                        ),
+                  ),
+                ),
+                (analytics.courseFocus30d || []).length > 0
+                  ? h(
+                      'div',
+                      { style: { marginTop: 12 } },
+                      h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 6 } }, '近 30 天各科专注时长分布'),
+                      h(
+                        'div',
+                        { className: 'zw-row' },
+                        analytics.courseFocus30d.map((cf) =>
+                          h('span', { key: cf.courseCode, className: 'zw-pill' }, `${cf.courseName}：${cf.minutes} 分钟 (${cf.pct}%)`),
+                        ),
+                      ),
+                    )
+                  : null,
+                diagnosis
+                  ? h(
+                      'div',
+                      { style: { marginTop: 12 } },
+                      h('div', { className: 'zw-prompt-box', style: { maxHeight: 'none' } }, diagnosis),
+                      h('button', { type: 'button', className: 'zw-btn', style: { marginTop: 6 }, onClick: () => setDiagnosis('') }, '收起 AI 诊断'),
+                    )
+                  : null,
+              )
+            : null,
+      )
+    }
+
+    function ProfileOnboardingCard({ root, onInitialized, onNotify }) {
+      const [templates, setTemplates] = useState([])
+      const [busy, setBusy] = useState(false)
+      const [aiGoal, setAiGoal] = useState('')
+      const [aiExamDate, setAiExamDate] = useState('')
+      const [aiMinutes, setAiMinutes] = useState('90')
+      const [draft, setDraft] = useState(null)
+
+      useEffect(() => {
+        apiFetch('/profile/templates')
+          .then((res) => setTemplates(res.items || []))
+          .catch(() => setTemplates([]))
+      }, [])
+
+      async function applyTemplate(templateId) {
+        if (busy) return
+        setBusy(true)
+        try {
+          await apiFetch('/profile/init', { method: 'POST', body: JSON.stringify({ templateId }) })
+          onNotify('学习方案已初始化！')
+          await onInitialized()
+        } catch (err) {
+          onNotify(`初始化失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleAiGenerate() {
+        if (!aiGoal.trim() || busy) return
+        setBusy(true)
+        try {
+          const res = await apiFetch('/profile/ai-generate', {
+            method: 'POST',
+            body: JSON.stringify({ goalText: aiGoal.trim(), examDate: aiExamDate || undefined, dailyMinutes: Number(aiMinutes) || 90 }),
+          })
+          setDraft(res.draftProfile)
+          onNotify('AI 已生成方案草案，请确认下方科目与考期后点击启用')
+        } catch (err) {
+          onNotify(`AI 生成方案失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleApplyDraft() {
+        if (!draft || busy) return
+        setBusy(true)
+        try {
+          await apiFetch('/profile/init', { method: 'POST', body: JSON.stringify({ profile: draft }) })
+          onNotify('AI 备考方案已启用！')
+          await onInitialized()
+        } catch (err) {
+          onNotify(`启用失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleImportJsonFile(e) {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (!file || busy) return
+        if (file.size > 1024 * 1024) {
+          onNotify('配置文件不能超过 1 MB')
+          return
+        }
+        try {
+          const parsed = JSON.parse(await file.text())
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.courses)) {
+            onNotify('JSON 格式无效：缺少 courses 科目列表')
+            return
+          }
+          setDraft(parsed)
+          onNotify('已加载本地配置包，请预览下方信息后点击「确认启用」')
+        } catch (err) {
+          onNotify(`解析 JSON 失败：${err.message}`)
+        }
+      }
+
+      return h(
+        'div',
+        null,
+        h(
+          'div',
+          { className: 'zw-card' },
+          h('h2', { className: 'zw-title', style: { marginBottom: 6 } }, '欢迎使用 DSH 学习工作台'),
+          h('p', { className: 'zw-sub', style: { marginBottom: 14 } }, `当前学习区：${root || '未指定'} · 选择一套内置精选模板、用 AI 一句话建考期，或导入本地配置包即可开始`),
+          h(
+            'div',
+            { className: 'zw-grid' },
+            templates.map((t) =>
+              h(
+                'div',
+                { key: t.templateId, className: 'zw-card', style: { marginBottom: 0 } },
+                h('div', { style: { fontWeight: 700, marginBottom: 4 } }, t.title),
+                h('div', { className: 'zw-sub', style: { marginBottom: 8 } }, `${t.examLabel} · ${t.courseCount} 门科目（${(t.coursesPreview || []).slice(0, 3).join(' / ')}）`),
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy, onClick: () => applyTemplate(t.templateId) }, '使用此模板'),
+              ),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'zw-card' },
+          h('div', { className: 'zw-card-title' }, '✨ AI 一键生成专属备考方案（任意考试通用）'),
+          h('textarea', {
+            className: 'zw-textarea',
+            rows: 3,
+            placeholder: '例如：准备 2027 年 9 月法考，科目民法、刑法、行政法，工作日每晚 2 小时，周末 4 小时…',
+            value: aiGoal,
+            onChange: (e) => setAiGoal(e.target.value),
+            style: { marginBottom: 8 },
+          }),
+          h(
+            'div',
+            { className: 'zw-row', style: { marginBottom: 10 } },
+            h('input', { className: 'zw-input', type: 'date', value: aiExamDate, onChange: (e) => setAiExamDate(e.target.value), title: '目标考试日期（可选）' }),
+            h('input', { className: 'zw-input', type: 'number', min: 15, max: 600, value: aiMinutes, onChange: (e) => setAiMinutes(e.target.value), style: { width: 110 }, placeholder: '日均分钟' }),
+            h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy || !aiGoal.trim(), onClick: handleAiGenerate }, busy ? 'AI 规划中…' : '生成备考方案草案'),
+            h(
+              'label',
+              { className: 'zw-btn', style: { cursor: 'pointer' } },
+              '导入 .profile.json',
+              h('input', { type: 'file', accept: '.json', style: { display: 'none' }, onChange: handleImportJsonFile }),
+            ),
+          ),
+          draft
+            ? h(
+                'div',
+                { className: 'zw-warn-box' },
+                h('div', { style: { fontWeight: 700, marginBottom: 4 } }, `草案预览：${draft.title}（考试日：${draft.examTarget.examDate}）`),
+                h('div', { className: 'zw-sub', style: { marginBottom: 8 } }, `科目：${(draft.courses || []).map((c) => `${c.code} ${c.name}`).join('、')}`),
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy, onClick: handleApplyDraft }, '确认启用此 AI 方案'),
+              )
+            : null,
+        ),
+      )
+    }
+
+    function ProfileConfigEditor({ profile, onSaved, onNotify }) {
+      const [openMeta, setOpenMeta] = useState(false)
+      const [openCourses, setOpenCourses] = useState(false)
+      const [openAi, setOpenAi] = useState(false)
+      const [title, setTitle] = useState(profile.title || '')
+      const [examLabel, setExamLabel] = useState(profile.examTarget?.label || '')
+      const [examDate, setExamDate] = useState(profile.examTarget?.examDate || '')
+      const [planStartDate, setPlanStartDate] = useState(profile.examTarget?.planStartDate || '')
+      const [rulesText, setRulesText] = useState((profile.rules || []).join('\n'))
+      const [metaDirty, setMetaDirty] = useState(false)
+      const [coursesDraft, setCoursesDraft] = useState(() => (profile.courses || []).map((c) => ({ ...c, _existing: true })))
+      const [coursesDirty, setCoursesDirty] = useState(false)
+      const [aiGoal, setAiGoal] = useState('')
+      const [aiExamDate, setAiExamDate] = useState('')
+      const [aiDraft, setAiDraft] = useState(null)
+      const [pendingImport, setPendingImport] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      // 仅在对应草稿未修改时同步远端 profile，防止后台刷新清空未保存编辑（解决 P1-07）
+      useEffect(() => {
+        if (!metaDirty) {
+          setTitle(profile.title || '')
+          setExamLabel(profile.examTarget?.label || '')
+          setExamDate(profile.examTarget?.examDate || '')
+          setPlanStartDate(profile.examTarget?.planStartDate || '')
+          setRulesText((profile.rules || []).join('\n'))
+        }
+        if (!coursesDirty) {
+          setCoursesDraft((profile.courses || []).map((c) => ({ ...c, _existing: true })))
+        }
+      }, [profile, metaDirty, coursesDirty])
+
+      async function handleSaveMeta(e) {
+        e.preventDefault()
+        if (busy) return
+        setBusy(true)
+        try {
+          const rules = rulesText.split('\n').map((s) => s.trim()).filter(Boolean)
+          await apiFetch('/profile/meta', {
+            method: 'PUT',
+            body: JSON.stringify({
+              expectedUpdatedAt: profile.updatedAt,
+              title: title.trim(),
+              examTarget: { label: examLabel.trim(), examDate, planStartDate, weekStartDay: 1 },
+              rules,
+            }),
+          })
+          setMetaDirty(false)
+          setOpenMeta(false)
+          onNotify('已保存方案元信息与学习铁律')
+          await onSaved()
+        } catch (err) {
+          onNotify(`保存失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleSaveCourses() {
+        if (busy) return
+        setBusy(true)
+        try {
+          await apiFetch('/profile/courses', {
+            method: 'PUT',
+            body: JSON.stringify({
+              expectedUpdatedAt: profile.updatedAt,
+              courses: coursesDraft.map(({ _existing, ...c }) => ({
+                ...c,
+                credits: Number(c.credits) || 0,
+              })),
+            }),
+          })
+          setCoursesDirty(false)
+          setOpenCourses(false)
+          onNotify('已保存科目配置')
+          await onSaved()
+        } catch (err) {
+          onNotify(`保存科目失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      function handleExportJson() {
+        const blob = new Blob([`${JSON.stringify(profile, null, 2)}\n`], { type: 'application/json; charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${profile.profileId || 'study'}.profile.json`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 10000)
+        onNotify('已导出 study-profile.json 配置包')
+      }
+
+      // 导入 JSON 先预览确认再覆盖（解决 P0-02 & P2-04）
+      async function handleImportJson(e) {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (!file || busy) return
+        if (file.size > 1024 * 1024) {
+          onNotify('配置文件大小不能超过 1 MB')
+          return
+        }
+        try {
+          const parsed = JSON.parse(await file.text())
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.courses)) {
+            onNotify('JSON 配置格式无效：缺少 courses 科目列表')
+            return
+          }
+          setPendingImport(parsed)
+          onNotify('已读取配置包，请确认下方预览后再执行覆盖')
+        } catch (err) {
+          onNotify(`解析 JSON 失败：${err.message}`)
+        }
+      }
+
+      async function handleConfirmImport() {
+        if (!pendingImport || busy) return
+        setBusy(true)
+        try {
+          await apiFetch('/profile/init', { method: 'POST', body: JSON.stringify({ profile: pendingImport, force: true }) })
+          setPendingImport(null)
+          setMetaDirty(false)
+          setCoursesDirty(false)
+          onNotify('已导入并替换当前学习方案')
+          await onSaved()
+        } catch (err) {
+          onNotify(`导入失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleAiGenerate() {
+        if (!aiGoal.trim() || busy) return
+        setBusy(true)
+        try {
+          const res = await apiFetch('/profile/ai-generate', {
+            method: 'POST',
+            body: JSON.stringify({ goalText: aiGoal.trim(), examDate: aiExamDate || undefined }),
+          })
+          setAiDraft(res.draftProfile)
+          onNotify('AI 新方案草案已生成，可微调标题与考期后确认替换')
+        } catch (err) {
+          onNotify(`AI 生成失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function handleConfirmReplaceAiDraft() {
+        if (!aiDraft || busy) return
+        setBusy(true)
+        try {
+          await apiFetch('/profile/init', { method: 'POST', body: JSON.stringify({ profile: aiDraft, force: true }) })
+          setAiDraft(null)
+          setOpenAi(false)
+          setMetaDirty(false)
+          setCoursesDirty(false)
+          onNotify('已替换为新的 AI 备考方案')
+          await onSaved()
+        } catch (err) {
+          onNotify(`替换失败：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h(
+        'div',
+        { className: 'zw-card' },
+        h(
+          'div',
+          { className: 'zw-card-title' },
+          h('span', null, '可视化方案配置 & 模板导入导出（零手写 JSON）'),
+          h(
+            'div',
+            { className: 'zw-row' },
+            h('button', { type: 'button', className: 'zw-btn', onClick: () => setOpenMeta((v) => !v) }, openMeta ? '收起考期编辑' : '编辑考期与铁律'),
+            h('button', { type: 'button', className: 'zw-btn', onClick: () => setOpenCourses((v) => !v) }, openCourses ? '收起科目管理' : '管理科目'),
+            h('button', { type: 'button', className: 'zw-btn', onClick: () => setOpenAi((v) => !v) }, openAi ? '收起 AI 建考期' : '✨ AI 重建方案'),
+            h('button', { type: 'button', className: 'zw-btn', onClick: handleExportJson }, '导出 JSON'),
+            h(
+              'label',
+              { className: 'zw-btn', style: { cursor: 'pointer' } },
+              '导入 JSON',
+              h('input', { type: 'file', accept: '.json', style: { display: 'none' }, onChange: handleImportJson }),
+            ),
+          ),
+        ),
+        pendingImport
+          ? h(
+              'div',
+              { className: 'zw-warn-box', style: { marginBottom: 12 } },
+              h('div', { style: { fontWeight: 700, marginBottom: 4 } }, `待导入配置预览：${pendingImport.title || '未命名方案'}（考试日：${pendingImport.examTarget?.examDate || '未指定'}）`),
+              h('div', { className: 'zw-sub', style: { marginBottom: 8 } }, `包含 ${(pendingImport.courses || []).length} 门科目：${(pendingImport.courses || []).map((c) => `${c.code} ${c.name}`).join('、')}。确认覆盖将替换当前 study-profile.json（不会删除原 Markdown 笔记/卡片文件）。`),
+              h(
+                'div',
+                { className: 'zw-row' },
+                h('button', { type: 'button', className: 'zw-btn zw-btn-warn', disabled: busy, onClick: handleConfirmImport }, '确认覆盖当前学习方案'),
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => setPendingImport(null) }, '取消导入'),
+              ),
+            )
+          : null,
+        openMeta
+          ? h(
+              'form',
+              { onSubmit: handleSaveMeta, style: { marginBottom: 12 } },
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h('input', { className: 'zw-input', value: title, onChange: (e) => { setTitle(e.target.value); setMetaDirty(true) }, placeholder: '方案标题', style: { flex: 2 } }),
+                h('input', { className: 'zw-input', value: examLabel, onChange: (e) => { setExamLabel(e.target.value); setMetaDirty(true) }, placeholder: '考期标签', style: { flex: 1 } }),
+              ),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h('span', { className: 'zw-sub' }, '计划起始：'),
+                h('input', { className: 'zw-input', type: 'date', value: planStartDate, onChange: (e) => { setPlanStartDate(e.target.value); setMetaDirty(true) } }),
+                h('span', { className: 'zw-sub' }, '考试日期：'),
+                h('input', { className: 'zw-input', type: 'date', value: examDate, onChange: (e) => { setExamDate(e.target.value); setMetaDirty(true) } }),
+              ),
+              h('textarea', { className: 'zw-textarea', rows: 3, value: rulesText, onChange: (e) => { setRulesText(e.target.value); setMetaDirty(true) }, placeholder: '每行一条学习铁律', style: { marginBottom: 8 } }),
+              h('button', { type: 'submit', className: 'zw-btn zw-btn-primary', disabled: busy }, '保存考期与铁律'),
+            )
+          : null,
+        openCourses
+          ? h(
+              'div',
+              { style: { marginBottom: 12 } },
+              coursesDraft.map((c, idx) =>
+                h(
+                  'div',
+                  { key: idx, className: 'zw-row', style: { marginBottom: 6 } },
+                  h('input', { className: 'zw-input', value: c.code, disabled: Boolean(c._existing), title: c._existing ? '已有科目代码锁定以保护 SM-2/FSRS 复习进度' : '新科目代码', onChange: (e) => { setCoursesDirty(true); setCoursesDraft((list) => list.map((it, i) => (i === idx ? { ...it, code: e.target.value } : it))) }, placeholder: '代码', style: { width: 90 } }),
+                  h('input', { className: 'zw-input', value: c.name, onChange: (e) => { setCoursesDirty(true); setCoursesDraft((list) => list.map((it, i) => (i === idx ? { ...it, name: e.target.value } : it))) }, placeholder: '科目名称', style: { flex: 1 } }),
+                  h('input', { className: 'zw-input', type: 'number', value: c.credits, onChange: (e) => { setCoursesDirty(true); setCoursesDraft((list) => list.map((it, i) => (i === idx ? { ...it, credits: Number(e.target.value) || 0 } : it))) }, placeholder: '学分/分值', style: { width: 78 } }),
+                  h('input', { className: 'zw-input', type: 'color', value: c.color || '#6366f1', onChange: (e) => { setCoursesDirty(true); setCoursesDraft((list) => list.map((it, i) => (i === idx ? { ...it, color: e.target.value } : it))) }, style: { width: 40, padding: 2 } }),
+                  h('button', { type: 'button', className: 'zw-btn', disabled: coursesDraft.length <= 1, onClick: () => { setCoursesDirty(true); setCoursesDraft((list) => list.filter((_, i) => i !== idx)) } }, '删'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginTop: 8 } },
+                h('button', { type: 'button', className: 'zw-btn', onClick: () => { setCoursesDirty(true); setCoursesDraft((list) => [...list, { code: `SUBJ-${list.length + 1}`, name: '新科目', credits: 100, examTerm: '', color: '#6366f1', _existing: false }]) } }, '+ 添加科目'),
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy, onClick: handleSaveCourses }, '保存科目列表'),
+              ),
+            )
+          : null,
+        openAi
+          ? h(
+              'div',
+              { style: { marginBottom: 8 } },
+              h('textarea', { className: 'zw-textarea', rows: 2, value: aiGoal, onChange: (e) => setAiGoal(e.target.value), placeholder: '描述新考期目标与科目（生成草案后会先预览并支持微调，确认才替换旧配置）…', style: { marginBottom: 8 } }),
+              h(
+                'div',
+                { className: 'zw-row', style: { marginBottom: 8 } },
+                h('input', { className: 'zw-input', type: 'date', value: aiExamDate, onChange: (e) => setAiExamDate(e.target.value) }),
+                h('button', { type: 'button', className: 'zw-btn zw-btn-primary', disabled: busy || !aiGoal.trim(), onClick: handleAiGenerate }, busy ? 'AI 生成中…' : '生成新方案草案'),
+              ),
+              aiDraft
+                ? h(
+                    'div',
+                    { className: 'zw-warn-box' },
+                    h(
+                      'div',
+                      { className: 'zw-row', style: { marginBottom: 6 } },
+                      h('input', { className: 'zw-input', value: aiDraft.title, onChange: (e) => setAiDraft((d) => ({ ...d, title: e.target.value })), style: { flex: 1 }, placeholder: '微调方案标题' }),
+                      h('input', { className: 'zw-input', type: 'date', value: aiDraft.examTarget?.examDate || '', onChange: (e) => setAiDraft((d) => ({ ...d, examTarget: { ...d.examTarget, examDate: e.target.value } })) }),
+                    ),
+                    h('div', { className: 'zw-sub', style: { marginBottom: 8 } }, `科目：${(aiDraft.courses || []).map((c) => `${c.code} ${c.name} (${c.credits})`).join('、')}`),
+                    h(
+                      'div',
+                      { className: 'zw-row' },
+                      h('button', { type: 'button', className: 'zw-btn zw-btn-warn', disabled: busy, onClick: handleConfirmReplaceAiDraft }, '确认覆盖当前学习方案'),
+                      h('button', { type: 'button', className: 'zw-btn', onClick: () => setAiDraft(null) }, '取消'),
+                    ),
+                  )
+                : null,
+            )
+          : null,
+      )
+    }
+
     function WorkbenchPage() {
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
@@ -3144,6 +3826,7 @@ window.__ModuleLoader__.load({
 
       const loadAfterMutation = useCallback(async () => {
         await load()
+        setRefreshTick((n) => n + 1)
         emitWorkbenchUpdated()
       }, [load])
 
@@ -3304,7 +3987,13 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const wrap = (...children) => h('div', { className: 'zw-page' }, h('div', { className: 'zw-root' }, ...children))
+      const wrap = (...children) =>
+        h(
+          'div',
+          { className: 'zw-page' },
+          h('div', { className: 'zw-root' }, ...children),
+          toast ? h('div', { className: 'zw-toast', role: 'status', 'aria-live': 'polite' }, toast) : null,
+        )
 
       if (loading && !data) return wrap('正在加载自考工作台…')
 
@@ -3317,13 +4006,14 @@ window.__ModuleLoader__.load({
 
       if (!data?.initialized) {
         return wrap(
-          h(
-            'div',
-            { className: 'zw-card' },
-            h('h2', { className: 'zw-title', style: { marginBottom: 8 } }, '欢迎使用 DSH 自考工作台'),
-            h('p', { className: 'zw-sub', style: { marginBottom: 16 } }, `当前学习区：${data?.root || '未指定'}（尚未初始化 study-profile.json）`),
-            h('button', { className: 'zw-btn zw-btn-primary', onClick: handleInitTemplate }, '一键初始化「浙江汉语言 2027.4 首考」模板'),
-          ),
+          h(ProfileOnboardingCard, {
+            root: data?.root,
+            onInitialized: async () => {
+              await handleManualRefresh()
+              emitWorkbenchUpdated()
+            },
+            onNotify: flash,
+          }),
         )
       }
 
@@ -3342,7 +4032,6 @@ window.__ModuleLoader__.load({
           h('button', { className: 'zw-btn', onClick: handleManualRefresh }, T('refresh')),
         ),
         h(WarningsBox, { warnings: data.warnings }),
-        toast ? h('div', { className: 'zw-toast', role: 'status', 'aria-live': 'polite' }, toast) : null,
         h(
           'div',
           { className: 'zw-tabs' },
@@ -3461,6 +4150,8 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               null,
+              h(AnalyticsDashboardCard, { courses: profile.courses, refreshTick, onNotify: flash }),
+              h(ProfileConfigEditor, { profile, onSaved: loadAfterMutation, onNotify: flash }),
               h(
                 'div',
                 { className: 'zw-card' },
@@ -3553,7 +4244,7 @@ window.__ModuleLoader__.load({
                 ),
                 h(
                   'div',
-                  { className: 'zw-block', style: { cursor: 'default', marginBottom: 0 } },
+                  { className: 'zw-block', style: { cursor: 'default' } },
                   h(
                     'div',
                     null,
@@ -3574,6 +4265,35 @@ window.__ModuleLoader__.load({
                           type: 'button',
                           className: `zw-style-btn ${(data.preferences?.quizWrongImportMode || 'confirm') === key ? 'active' : ''}`,
                           onClick: () => handleUpdatePreferences({ quizWrongImportMode: key }, `测验错题入库方式已设为「${label}」`),
+                        },
+                        label,
+                      ),
+                    ),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'zw-block', style: { cursor: 'default', marginBottom: 0 } },
+                  h(
+                    'div',
+                    null,
+                    h('strong', null, '打开 DSH 时自动进入学习工作台（专注首页）'),
+                    h('div', { className: 'zw-sub' }, '每次新开 DSH 自动切入工作台一次减少干扰；本会话手动切回对话页后绝不再拉回'),
+                  ),
+                  h(
+                    'div',
+                    { className: 'zw-style-group' },
+                    [
+                      [true, '开启'],
+                      [false, '关闭'],
+                    ].map(([val, label]) =>
+                      h(
+                        'button',
+                        {
+                          key: String(val),
+                          type: 'button',
+                          className: `zw-style-btn ${(data.preferences?.openWorkbenchOnStart !== false) === val ? 'active' : ''}`,
+                          onClick: () => handleUpdatePreferences({ openWorkbenchOnStart: val }, val ? '已开启专注首页模式（下次打开 DSH 自动直达工作台）' : '已关闭启动自动进入工作台'),
                         },
                         label,
                       ),
@@ -3857,6 +4577,78 @@ window.__ModuleLoader__.load({
       } catch {
         // 宿主不支持 conversation.composer.dock 槽位时静默降级
       }
+
+      // 专注首页模式：新开 DSH 会话时温和自动进入学习工作台一次，绝不干扰用户后续切回对话页（解决 P1-05）
+      ctx.effect(() => {
+        const AUTO_KEY = 'zikao-workbench:auto-opened'
+        let stopped = false
+        let timerId = null
+        let userInteracted = false
+        try {
+          if (window.sessionStorage.getItem(AUTO_KEY)) return undefined
+        } catch {
+          return undefined
+        }
+        const onUserNav = () => {
+          userInteracted = true
+          try {
+            window.sessionStorage.setItem(AUTO_KEY, '1')
+          } catch {
+            // ignore
+          }
+        }
+        window.addEventListener('pointerdown', onUserNav, { capture: true, once: true })
+        window.addEventListener('keydown', onUserNav, { capture: true, once: true })
+
+        const findSidebarButton = () => {
+          const navRoots = document.querySelectorAll('aside, nav, [role="navigation"]')
+          for (const navRoot of navRoots) {
+            const btn = navRoot.querySelector(`button[data-panel-id="${PANEL_ID}"], button[aria-label="${T('panel')}"], button[title="${T('panel')}"]`)
+            if (btn && !btn.disabled && btn.offsetParent !== null && typeof btn.click === 'function') {
+              return btn
+            }
+          }
+          const byPanel = document.querySelector(`button[data-panel-id="${PANEL_ID}"]`)
+          if (byPanel && !byPanel.disabled && byPanel.offsetParent !== null && typeof byPanel.click === 'function') {
+            return byPanel
+          }
+          return null
+        }
+
+        apiFetch('/dock-summary')
+          .then((summary) => {
+            if (stopped || userInteracted || summary?.initialized !== true || summary?.openWorkbenchOnStart !== true) return
+            const deadline = Date.now() + 3000
+            const tryOpen = () => {
+              if (stopped || userInteracted || Date.now() > deadline) return
+              try {
+                if (window.sessionStorage.getItem(AUTO_KEY)) return
+              } catch {
+                return
+              }
+              const target = findSidebarButton()
+              if (target) {
+                try {
+                  window.sessionStorage.setItem(AUTO_KEY, '1')
+                } catch {
+                  // 若无法持久化单次标记则安全放弃自动点击，避免重复拉回
+                  return
+                }
+                target.click()
+                return
+              }
+              timerId = setTimeout(tryOpen, 150)
+            }
+            timerId = setTimeout(tryOpen, 180)
+          })
+          .catch(() => {})
+        return () => {
+          stopped = true
+          if (timerId) clearTimeout(timerId)
+          window.removeEventListener('pointerdown', onUserNav, { capture: true })
+          window.removeEventListener('keydown', onUserNav, { capture: true })
+        }
+      }, 'zikao-workbench: focus-home-auto-open')
     }
 
     return { inject: ['slots', 'locale'], apply }

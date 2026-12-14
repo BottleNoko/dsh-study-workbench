@@ -9,6 +9,7 @@ export const ALLOWED_QUIZ_WRONG_IMPORT_MODES = new Set(['confirm', 'auto'])
 export const DEFAULT_PREFERENCES = Object.freeze({
   tutorStyle: 'direct',
   quizWrongImportMode: 'confirm',
+  openWorkbenchOnStart: true,
 })
 
 function defaultState() {
@@ -30,7 +31,10 @@ export function getPreferences(state) {
   const quizWrongImportMode = typeof raw.quizWrongImportMode === 'string' && ALLOWED_QUIZ_WRONG_IMPORT_MODES.has(raw.quizWrongImportMode)
     ? raw.quizWrongImportMode
     : DEFAULT_PREFERENCES.quizWrongImportMode
-  return { tutorStyle, quizWrongImportMode }
+  const openWorkbenchOnStart = typeof raw.openWorkbenchOnStart === 'boolean'
+    ? raw.openWorkbenchOnStart
+    : DEFAULT_PREFERENCES.openWorkbenchOnStart
+  return { tutorStyle, quizWrongImportMode, openWorkbenchOnStart }
 }
 
 function ensureDaily(state, dateStr) {
@@ -210,10 +214,10 @@ export async function updatePreferences(root, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     throw new WorkbenchError('INVALID_INPUT', '偏好参数必须为对象', 400)
   }
-  const allowedKeys = ['tutorStyle', 'quizWrongImportMode']
+  const allowedKeys = ['tutorStyle', 'quizWrongImportMode', 'openWorkbenchOnStart']
   const keys = Object.keys(patch).filter((k) => patch[k] !== undefined)
   if (keys.length === 0) {
-    throw new WorkbenchError('INVALID_INPUT', '至少提供一个偏好字段（tutorStyle / quizWrongImportMode）', 400)
+    throw new WorkbenchError('INVALID_INPUT', '至少提供一个偏好字段（tutorStyle / quizWrongImportMode / openWorkbenchOnStart）', 400)
   }
   for (const k of keys) {
     if (!allowedKeys.includes(k)) {
@@ -230,12 +234,16 @@ export async function updatePreferences(root, patch) {
       throw new WorkbenchError('INVALID_INPUT', 'quizWrongImportMode 必须为 confirm 或 auto', 400)
     }
   }
+  if (patch.openWorkbenchOnStart !== undefined && typeof patch.openWorkbenchOnStart !== 'boolean') {
+    throw new WorkbenchError('INVALID_INPUT', 'openWorkbenchOnStart 必须为布尔值', 400)
+  }
 
   return mutateState(root, (state) => {
     const current = getPreferences(state)
     const next = {
       tutorStyle: patch.tutorStyle !== undefined ? patch.tutorStyle : current.tutorStyle,
       quizWrongImportMode: patch.quizWrongImportMode !== undefined ? patch.quizWrongImportMode : current.quizWrongImportMode,
+      openWorkbenchOnStart: patch.openWorkbenchOnStart !== undefined ? patch.openWorkbenchOnStart : current.openWorkbenchOnStart,
     }
     state.preferences = next
     return next

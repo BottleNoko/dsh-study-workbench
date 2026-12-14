@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "profileId": "gongkao-general-2027",
+  "title": "公务员考试（行测 + 申论通用备考）",
+  "reviewEngine": "fsrs",
+  "examTarget": {
+    "label": "国考 / 省考笔试（示例考期，可随时修改）",
+    "examDate": "2027-11-28",
+    "planStartDate": "2026-12-15",
+    "weekStartDay": 1
+  },
+  "rules": [
+    "行测限时刷题，严控单题耗时",
+    "申论坚持动手写小题与大作文提纲，不只看答案",
+    "每周至少 1 次全真计时模拟测验"
+  ],
+  "overtimeFallback": {
+    "minutes": 30,
+    "blocks": [
+      { "id": "gk-ot-1", "title": "行测资料分析 / 言语 15 题限时练", "minutes": 20, "kind": "main", "courseCode": "GK-XC" },
+      { "id": "gk-ot-2", "title": "背诵申论高频金句 / 规范词卡片", "minutes": 10, "kind": "review", "courseCode": "GK-SL" }
+    ]
+  },
+  "courses": [
+    {
+      "code": "GK-XC",
+      "name": "行政职业能力测验",
+      "credits": 100,
+      "examTerm": "笔试",
+      "status": "active",
+      "notesDir": "02-课程笔记/GK-XC-行测",
+      "cardsFile": "02-课程笔记/GK-XC-行测/背诵卡.md",
+      "color": "#4f46e5"
+    },
+    {
+      "code": "GK-SL",
+      "name": "申论",
+      "credits": 100,
+      "examTerm": "笔试",
+      "status": "active",
+      "notesDir": "02-课程笔记/GK-SL-申论",
+      "cardsFile": "02-课程笔记/GK-SL-申论/背诵卡.md",
+      "color": "#10b981"
+    }
+  ],
+  "weeklySchedule": {
+    "1": [
+      { "id": "gk-1-xc", "time": "19:30-20:45", "title": "行测言语 + 判断推理专项限时刷题", "courseCode": "GK-XC", "kind": "main", "minutes": 75 }
+    ],
+    "2": [
+      { "id": "gk-2-sl", "time": "19:30-20:45", "title": "申论归纳概括 / 对策小题精练 + 采分点批改", "courseCode": "GK-SL", "kind": "main", "minutes": 75 }
+    ],
+    "3": [
+      { "id": "gk-3-xc", "time": "19:30-20:45", "title": "行测资料分析速算 + 数量关系", "courseCode": "GK-XC", "kind": "main", "minutes": 75 }
+    ],
+    "4": [
+      { "id": "gk-4-sl", "time": "19:30-20:45", "title": "申论应用文 / 综合分析训练", "courseCode": "GK-SL", "kind": "main", "minutes": 75 }
+    ],
+    "5": [
+      { "id": "gk-5-rev", "time": "19:30-20:30", "title": "常识判断背诵卡 + 本周错题回炉", "courseCode": "ALL", "kind": "review", "minutes": 60 }
+    ],
+    "6": [
+      { "id": "gk-6-mock", "time": "09:00-11:00", "title": "行测套卷模拟测验 + 错题分析", "courseCode": "GK-XC", "kind": "review", "minutes": 120 }
+    ],
+    "7": [
+      { "id": "gk-7-retro", "time": "09:30-11:00", "title": "申论大作文提纲 + 周日木桶短板复盘", "courseCode": "GK-SL", "kind": "review", "minutes": 90 }
+    ]
+  },
+  "deadlines": [
+    { "id": "dl-gk-exam", "title": "公务员笔试", "category": "exam", "date": "2027-11-28", "source": "官方招录公告", "action": "按公告打印准考证" }
+  ],
+  "paths": {
+    "mistakesFile": "03-真题与错题/错题本.md",
+    "weeklyLogFile": "05-进度追踪/周记录.md"
+  }
+}

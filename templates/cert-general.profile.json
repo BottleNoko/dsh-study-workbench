@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "profileId": "cert-general-2027",
+  "title": "职业资格证 / 技能认证（通用备考）",
+  "reviewEngine": "sm2",
+  "examTarget": {
+    "label": "目标资格证考试",
+    "examDate": "2027-05-20",
+    "planStartDate": "2026-12-01",
+    "weekStartDay": 1
+  },
+  "rules": [
+    "先抓高频必考章节，不陷入边角细枝末节",
+    "每学完一节立刻拆成原子背诵卡并自测 3 题",
+    "加班日保底 30 分钟刷卡不断档"
+  ],
+  "overtimeFallback": {
+    "minutes": 30,
+    "blocks": [
+      { "id": "ct-ot-1", "title": "刷今日到期核心背诵卡", "minutes": 20, "kind": "review", "courseCode": "ALL" },
+      { "id": "ct-ot-2", "title": "复盘 2 道待攻克错题", "minutes": 10, "kind": "review", "courseCode": "ALL" }
+    ]
+  },
+  "courses": [
+    {
+      "code": "CERT-01",
+      "name": "核心理论与法规",
+      "credits": 100,
+      "examTerm": "2027",
+      "status": "active",
+      "notesDir": "02-课程笔记/CERT-01-核心理论",
+      "cardsFile": "02-课程笔记/CERT-01-核心理论/背诵卡.md",
+      "color": "#6366f1"
+    },
+    {
+      "code": "CERT-02",
+      "name": "实务案例与应用",
+      "credits": 100,
+      "examTerm": "2027",
+      "status": "active",
+      "notesDir": "02-课程笔记/CERT-02-实务案例",
+      "cardsFile": "02-课程笔记/CERT-02-实务案例/背诵卡.md",
+      "color": "#f59e0b"
+    }
+  ],
+  "weeklySchedule": {
+    "1": [
+      { "id": "ct-1-a", "time": "20:00-21:00", "title": "核心理论精讲 + 原子拆卡", "courseCode": "CERT-01", "kind": "main", "minutes": 60 }
+    ],
+    "2": [
+      { "id": "ct-2-b", "time": "20:00-21:00", "title": "实务案例拆解 + 3 题验收", "courseCode": "CERT-02", "kind": "main", "minutes": 60 }
+    ],
+    "3": [
+      { "id": "ct-3-a", "time": "20:00-21:00", "title": "核心理论高频考点强化", "courseCode": "CERT-01", "kind": "main", "minutes": 60 }
+    ],
+    "4": [
+      { "id": "ct-4-b", "time": "20:00-21:00", "title": "实务案例真题演练", "courseCode": "CERT-02", "kind": "main", "minutes": 60 }
+    ],
+    "5": [
+      { "id": "ct-5-rev", "time": "20:00-20:45", "title": "到期卡片清空 + 错题回炉", "courseCode": "ALL", "kind": "review", "minutes": 45 }
+    ],
+    "6": [
+      { "id": "ct-6-mock", "time": "09:30-11:00", "title": "模拟测验小卷 + 错题入库", "courseCode": "ALL", "kind": "review", "minutes": 90 }
+    ],
+    "7": [
+      { "id": "ct-7-retro", "time": "10:00-11:00", "title": "周日复盘与下周计划微调", "courseCode": "ALL", "kind": "review", "minutes": 60 }
+    ]
+  },
+  "deadlines": [
+    { "id": "dl-cert-exam", "title": "目标资格证正式考试", "category": "exam", "date": "2027-05-20", "source": "官方考试通知", "action": "" }
+  ],
+  "paths": {
+    "mistakesFile": "03-真题与错题/错题本.md",
+    "weeklyLogFile": "05-进度追踪/周记录.md"
+  }
+}

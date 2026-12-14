@@ -10,16 +10,16 @@ test('偏好设置默认值、原子读写与严格枚举校验', async () => {
   const { dir, cleanup } = await createTempStudyDir('zikao-pref-')
   try {
     const initial = getPreferences(await readState(dir))
-    assert.deepEqual(initial, { tutorStyle: 'direct', quizWrongImportMode: 'confirm' })
+    assert.deepEqual(initial, { tutorStyle: 'direct', quizWrongImportMode: 'confirm', openWorkbenchOnStart: true })
 
     const updated = await updatePreferences(dir, { tutorStyle: 'socratic' })
-    assert.deepEqual(updated, { tutorStyle: 'socratic', quizWrongImportMode: 'confirm' })
+    assert.deepEqual(updated, { tutorStyle: 'socratic', quizWrongImportMode: 'confirm', openWorkbenchOnStart: true })
 
     const updated2 = await updatePreferences(dir, { quizWrongImportMode: 'auto' })
-    assert.deepEqual(updated2, { tutorStyle: 'socratic', quizWrongImportMode: 'auto' })
+    assert.deepEqual(updated2, { tutorStyle: 'socratic', quizWrongImportMode: 'auto', openWorkbenchOnStart: true })
 
     const persisted = getPreferences(await readState(dir))
-    assert.deepEqual(persisted, { tutorStyle: 'socratic', quizWrongImportMode: 'auto' })
+    assert.deepEqual(persisted, { tutorStyle: 'socratic', quizWrongImportMode: 'auto', openWorkbenchOnStart: true })
 
     await assert.rejects(() => updatePreferences(dir, { tutorStyle: 'invalid' }), /tutorStyle/)
     await assert.rejects(() => updatePreferences(dir, { quizWrongImportMode: 'manual' }), /quizWrongImportMode/)

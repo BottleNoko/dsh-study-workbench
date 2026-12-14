@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "profileId": "kaoyan-general-2027",
+  "title": "全国硕士研究生招生考试（通用备考）",
+  "reviewEngine": "fsrs",
+  "examTarget": {
+    "label": "2027 考研初试",
+    "examDate": "2026-12-20",
+    "planStartDate": "2026-03-01",
+    "weekStartDay": 1
+  },
+  "rules": [
+    "23:00 前睡，保证 7 小时睡眠",
+    "英语词汇与真题阅读每日不断档",
+    "真题错题不过夜，周日复盘本周木桶短板"
+  ],
+  "overtimeFallback": {
+    "minutes": 30,
+    "blocks": [
+      { "id": "ky-ot-en", "title": "考研英语高频词 30 个", "minutes": 15, "kind": "english", "courseCode": "KY-EN" },
+      { "id": "ky-ot-rev", "title": "刷今日到期背诵卡", "minutes": 15, "kind": "review", "courseCode": "ALL" }
+    ]
+  },
+  "courses": [
+    {
+      "code": "KY-POL",
+      "name": "思想政治理论",
+      "credits": 100,
+      "examTerm": "初试",
+      "status": "active",
+      "notesDir": "02-课程笔记/KY-POL-思想政治理论",
+      "cardsFile": "02-课程笔记/KY-POL-思想政治理论/背诵卡.md",
+      "color": "#ef4444"
+    },
+    {
+      "code": "KY-EN",
+      "name": "考研英语",
+      "credits": 100,
+      "examTerm": "初试",
+      "status": "active",
+      "notesDir": "02-课程笔记/KY-EN-考研英语",
+      "cardsFile": "02-课程笔记/KY-EN-考研英语/背诵卡.md",
+      "color": "#3b82f6"
+    },
+    {
+      "code": "KY-M1",
+      "name": "数学 / 业务课一",
+      "credits": 100,
+      "examTerm": "初试",
+      "status": "active",
+      "notesDir": "02-课程笔记/KY-M1-业务课一",
+      "cardsFile": "02-课程笔记/KY-M1-业务课一/背诵卡.md",
+      "color": "#6366f1"
+    },
+    {
+      "code": "KY-M2",
+      "name": "专业课二",
+      "credits": 100,
+      "examTerm": "初试",
+      "status": "active",
+      "notesDir": "02-课程笔记/KY-M2-专业课二",
+      "cardsFile": "02-课程笔记/KY-M2-专业课二/背诵卡.md",
+      "color": "#10b981"
+    }
+  ],
+  "weeklySchedule": {
+    "1": [
+      { "id": "ky-1-en", "time": "07:30-08:30", "title": "考研英语词汇 + 1 篇阅读精读", "courseCode": "KY-EN", "kind": "english", "minutes": 60 },
+      { "id": "ky-1-m1", "time": "19:30-21:00", "title": "业务课一核心专题 + 刷题", "courseCode": "KY-M1", "kind": "main", "minutes": 90 }
+    ],
+    "2": [
+      { "id": "ky-2-en", "time": "07:30-08:30", "title": "考研英语长难句 + 真题复盘", "courseCode": "KY-EN", "kind": "english", "minutes": 60 },
+      { "id": "ky-2-m2", "time": "19:30-21:00", "title": "专业课二框架梳理 + 拆卡", "courseCode": "KY-M2", "kind": "main", "minutes": 90 }
+    ],
+    "3": [
+      { "id": "ky-3-en", "time": "07:30-08:30", "title": "考研英语阅读 + 翻译", "courseCode": "KY-EN", "kind": "english", "minutes": 60 },
+      { "id": "ky-3-pol", "time": "19:30-20:30", "title": "政治选择题考点 + 刷卡", "courseCode": "KY-POL", "kind": "main", "minutes": 60 }
+    ],
+    "4": [
+      { "id": "ky-4-en", "time": "07:30-08:30", "title": "考研英语词汇 + 作文句型", "courseCode": "KY-EN", "kind": "english", "minutes": 60 },
+      { "id": "ky-4-m1", "time": "19:30-21:00", "title": "业务课一真题演练", "courseCode": "KY-M1", "kind": "main", "minutes": 90 }
+    ],
+    "5": [
+      { "id": "ky-5-en", "time": "07:30-08:30", "title": "考研英语阅读精读", "courseCode": "KY-EN", "kind": "english", "minutes": 60 },
+      { "id": "ky-5-m2", "time": "19:30-21:00", "title": "专业课二主观题采分点训练", "courseCode": "KY-M2", "kind": "main", "minutes": 90 }
+    ],
+    "6": [
+      { "id": "ky-6-mock", "time": "09:00-11:30", "title": "周六全真模拟小测 + 错题入库", "courseCode": "ALL", "kind": "review", "minutes": 150 }
+    ],
+    "7": [
+      { "id": "ky-7-retro", "time": "09:30-11:00", "title": "周日复盘：攻克木桶短板 + 错题回炉", "courseCode": "ALL", "kind": "review", "minutes": 90 }
+    ]
+  },
+  "deadlines": [
+    { "id": "dl-ky-reg", "title": "考研正式网上报名", "category": "register", "date": "2026-10-15", "source": "研招网", "action": "核对报考点与学历学籍信息" },
+    { "id": "dl-ky-exam", "title": "考研初试", "category": "exam", "date": "2026-12-20", "source": "研招网", "action": "考前一周打印准考证" }
+  ],
+  "paths": {
+    "mistakesFile": "03-真题与错题/错题本.md",
+    "weeklyLogFile": "05-进度追踪/周记录.md"
+  }
+}

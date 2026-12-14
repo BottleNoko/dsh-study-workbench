@@ -2,7 +2,7 @@
 
 - **项目代号**：`zikao-workbench`
 - **插件包名**：`@local/zikao-workbench`
-- **当前版本**：`v1.3.0`（在 v1.2.0 基础上新增独立「模拟测验」Tab：AI/本地双引擎组卷、沉浸式作答、确定性客观判分 + AI/自评主观批改、可配置错题入库、A4 仿真试卷打印导出与测验历史追踪）
+- **当前版本**：`v1.4.0`（在 v1.3.0 基础上新增可视化方案配置与多模板生态、AI 一键建考期、纯本地零依赖 SVG 复盘统计看板与 AI 阶段复盘诊断，以及「启动 DSH 自动直达学习工作台」专注首页模式）
 - **运行平台**：DeepSeek Harness（DSH / Cordis 插件体系，Node.js `>=20`，零外部 Python/Bash 运行时依赖）
 - **协同契约**：遵循同目录 `AGENTS.md`，开发拆解见 `TASKS.md`，独立审计输出至 `REVIEW.md`
 
@@ -546,3 +546,67 @@ zikao-workbench/
 | `POST /quiz/import-mistakes` | 批量将选中的测验错题写入 `错题本.md` | `{ courseCode, items: [...] }` → 返回 `{ addedCount, skippedCount, failedCount }` |
 | `GET /quiz/history` | 查询最近 30 场测验历史 | 返回 `{ items: [...] }` |
 | `POST /quiz/export` | 渲染 A4 仿真试卷可打印 HTML | `{ paper, answers?, gradedItems?, mode: "paper"|"answer" }` → 返回 `text/html` |
+
+---
+
+## 11. v1.4.0 增量规格（多模板可视化方案配置 + SVG 复盘统计看板 + 专注首页模式）
+
+本节定义 `v1.4.0` 的三大体验升级，继续保持**零外部运行时依赖**、**跨进程原子写入安全边界**与**顶部 6 Tab 清爽导航**（原「考期与配置」升级为「复盘与配置」）。
+
+### 11.1 专注首页模式（启动 DSH 自动直达学习工作台）
+
+- **偏好字段扩展**（`.workbench/state.json` 的 `preferences`）：
+  - 新增 `openWorkbenchOnStart`：严格布尔值，默认 `true`（在 `PUT /api/zikao-workbench/preferences` 与 `GET /api/zikao-workbench/dock-summary` 中同步透传）。
+- **单次无干扰切换策略（`src/client.js`）**：
+  - 插件客户端启动后读取 `/dock-summary`；当 `initialized === true && openWorkbenchOnStart === true` 且本浏览器会话尚未执行自动跳转（`sessionStorage.getItem('zikao-workbench:auto-opened')` 为空）时：
+  - 温和探测侧栏工作台入口（`[data-panel-id="zikao-workbench"]` 或侧栏容器内 `button[aria-label="学习工作台"]`，最多等待 `3000ms`），触发一次点击进入学习工作台并写入 `sessionStorage` 标记；
+  - 本次会话内用户手动切回对话页后**绝不再拉回**；用户可随时在「复盘与配置 → 偏好设置」关闭该开关。
+
+### 11.2 多专业精选模板、可视化方案配置与 AI 一键建考期（`src/core/profile-store.js`）
+
+1. **内置 4 套开箱即用模板（`templates/`）**：
+   - `zhejiang-chinese-202704.profile.json`（浙江自考 · 汉语言文学专升本）；
+   - `kaoyan-general.profile.json`（全国硕士研究生招生考试通用）；
+   - `gongkao-general.profile.json`（公务员考试通用 · 行测与申论）；
+   - `cert-general.profile.json`（通用职业资格证/技能备考）。
+   - 新增 `listTemplates()` 动态扫描 `templates/*.profile.json`，返回 `{ templateId, title, examLabel, courseCount, coursesPreview }` 供引导页与配置页展示。
+2. **可视化方案编辑与导入/导出**：
+   - `updateProfileMeta(root, { title, examTarget, rules, overtimeFallback })`：在写锁内合并并经 `validateProfile` 全量校验后原子写入；
+   - `updateProfileCourses(root, courses)`：在写锁内更新科目列表；对新增且未指定 `cardsFile`/`notesDir` 的科目，按安全规范自动生成 `02-课程笔记/<code>-<safeName>` 与 `02-课程笔记/<code>-<safeName>/背诵卡.md`，并经 `validateProfile` 拦截受保护路径、重复代码与目标冲突；
+   - 前端支持一键导出当前 `study-profile.json` 下载，以及选择本地 `.json` 配置包预览确认后调用 `POST /profile/init`（`force: true`）导入。
+3. **AI 一键生成备考方案（`POST /profile/ai-generate`）**：
+   - 接收 `{ goalText, examDate?, dailyMinutes? }`，调用 `invokeHostLlm` 产出严格 JSON 结构的 `study-profile.json` 草案；
+   - 服务端规范化并经 `validateProfile(candidate, root)` 强校验（自动补齐安全 `notesDir`/`cardsFile`/`paths` 与合法 `weeklySchedule` ID，绝不放行越界路径），返回草案供用户预览微调，确认后显式调用 `POST /profile/init`（未初始化）或 `POST /profile/init`（`force: true`，已有方案时需明确确认）落盘。
+
+### 11.3 纯本地零依赖 SVG 复盘与趋势看板（`src/core/analytics.js`）
+
+- **纯函数统计聚合 `computeAnalyticsSummary({ profile, state, mistakes, quizHistory, masterySummary, todayStr, days = 90 })`**：
+  - **90 天学习热力图（`heatmap`）**：按本地日期生成连续 `days` 天（`30..180`，默认 `90`）网格，每格含 `{ date, weekday, focusMinutes, completedBlocks, overtimeMode, level }`（`level` `0..4`：`0` / `1..24m` / `25..59m` / `60..119m` / `>=120m`），并汇总 `totalFocusMinutes`、`activeDays`、`longestStreakDays`、`overtimeDays`；
+  - **模拟测验得分率走势（`quizTrend`）**：按时间正序返回最近 20 场测验 `{ sessionId, date, courseCode, courseName, title, accuracyPct, earnedScore, totalScore }`；
+  - **高频失分原因 Top 8（`reasonBreakdown`）**：对 `错题本.md` 中每条错题的 `reason` 清洗归一化并聚合计数与占比；
+  - **近 30 天各科专注时长分布（`courseFocus30d`）**：汇总 `daily[].sessions` 中近 30 天按科目分钟数与占比。
+- **前端纯内联 SVG 呈现（置顶于「复盘与配置」Tab）**：
+  - 90 天 GitHub 风格热力图 SVG（悬浮 `title` 显示日期与分钟数）；
+  - 模拟测验正确率折线图 SVG（支持按科目筛选）；
+  - 高频失分原因横向条形图与各科投入占比；
+  - **一键「AI 阶段性复盘诊断」**（`POST /analytics/ai-diagnose`）：自动整合热力图统计、木桶短板 Top 5、高频失分原因 Top 5 与近 5 场测验走势，遵循当前 `tutorStyle` 输出精炼诊断与 3 条可量化下周动作。
+
+### 11.4 v1.4.0 新增与变更 HTTP API（`BASE = /api/zikao-workbench`）
+
+| 方法与路径 | 用途 | 核心请求 / 响应 |
+|---|---|---|
+| `GET /profile/templates` | 获取内置精选方案模板列表 | 返回 `{ items: [{ templateId, title, examLabel, courseCount, coursesPreview }] }` |
+| `PUT /profile/meta` | 可视化更新方案元信息与铁律 | `{ title, examTarget, rules, overtimeFallback? }` → 返回 `{ profile }` |
+| `PUT /profile/courses` | 可视化增删改科目列表 | `{ courses: [...] }` → 校验路径与唯一性后原子写入并返回 `{ profile }` |
+| `POST /profile/ai-generate` | AI 根据一句话目标生成备考方案草案 | `{ goalText, examDate?, dailyMinutes? }` → 返回 `{ draftProfile, model }`（不直接覆写磁盘） |
+| `GET /analytics` | 获取复盘与趋势聚合数据 | 支持 `?days=90&course=...&date=...`，返回 `heatmap`、`stats`、`quizTrend`、`reasonBreakdown`、`courseFocus30d` |
+| `POST /analytics/ai-diagnose` | AI 生成阶段性复盘诊断报告 | `{ days?: 90, courseCode?: string }` → 返回 `{ diagnosis, tutorStyle, model }` |
+| `PUT /preferences`（扩展） | 新增 `openWorkbenchOnStart` 布尔开关 | `{ openWorkbenchOnStart?: boolean, ... }` |
+| `GET /dock-summary`（扩展） | 透传 `openWorkbenchOnStart` 供启动判断 | 新增 `openWorkbenchOnStart: boolean` |
+
+---
+
+## 12. v1.5.0 路线图预留（本阶段暂不实现）
+
+- **方向 A · 历年真题原卷整卷拆解与实考**：将知识库中已上传的真题卷一键拆解为结构化真题原卷存入 `.workbench/exam-papers/`，支持原卷计时实考与二刷/三刷对比。
+- **方向 D · 高频操作顺手度打磨**：卡片复习键盘快捷键（`Space` 翻面、`1/2/3/4` 评分、`R` 朗读）及面板内卡片/错题在线微调无损回写原 Markdown。

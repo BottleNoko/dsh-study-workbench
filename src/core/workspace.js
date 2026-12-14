@@ -89,7 +89,7 @@ export function assertSafeMarkdownTarget(root, relPath, label = 'Markdown 文件
   const realRoot = existsSync(resolve(root)) ? realpathSync(resolve(root)) : resolve(root)
   const rel = relative(realRoot, target)
   const topDir = rel.split(sep)[0]
-  if (PROTECTED_TOP_DIRS.has(topDir)) {
+  if (PROTECTED_TOP_DIRS.has(topDir) || PROTECTED_TOP_DIRS.has(topDir.toLowerCase())) {
     throw new WorkbenchError('PROTECTED_TARGET', `禁止将${label}指向受保护目录 ${topDir}: ${relPath}`, 400)
   }
 
@@ -105,6 +105,23 @@ export function assertSafeMarkdownTarget(root, relPath, label = 'Markdown 文件
     }
   }
 
+  return target
+}
+
+/**
+ * 校验学习区子目录路径（如课程 notesDir）：位于工作区内、非符号链接、非受保护目录。
+ */
+export function assertSafeStudyDir(root, relPath, label = '学习目录') {
+  if (typeof relPath !== 'string' || !relPath.trim()) {
+    throw new WorkbenchError('INVALID_PATH', `${label}路径不能为空`, 400)
+  }
+  const target = resolveSafePath(root, relPath, { rejectSymlinks: true })
+  const realRoot = existsSync(resolve(root)) ? realpathSync(resolve(root)) : resolve(root)
+  const rel = relative(realRoot, target)
+  const topDir = rel.split(sep)[0]
+  if (PROTECTED_TOP_DIRS.has(topDir) || PROTECTED_TOP_DIRS.has(topDir.toLowerCase())) {
+    throw new WorkbenchError('PROTECTED_TARGET', `禁止将${label}指向受保护目录 ${topDir}: ${relPath}`, 400)
+  }
   return target
 }
 

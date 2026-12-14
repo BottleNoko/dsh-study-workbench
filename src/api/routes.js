@@ -1,10 +1,22 @@
 import { inspectLlmService, invokeHostLlm, invokeHostVisionLlm } from '../core/ai-runner.js'
+import { buildAiDiagnosePrompt, computeAnalyticsSummary } from '../core/analytics.js'
 import { withFileLock } from '../core/atomic-fs.js'
 import { batchCreateCards, createCard, getDueCards, loadAllCards, parseCardsMarkdown, submitCardReview } from '../core/cards-store.js'
 import { deleteKbDoc, listKbDocs, readKbDoc, saveKbDoc } from '../core/kb-store.js'
 import { computeMasterySummary } from '../core/mastery.js'
 import { batchCreateMistakesDedup, convertMistakeToCard, createMistake, loadMistakes, renderPrintableMistakesHtml, updateMistakeStatus } from '../core/mistakes-store.js'
-import { initProfile, readProfile, updateDeadlines, updateReviewEngine, updateWeeklySchedule } from '../core/profile-store.js'
+import {
+  buildAiProfilePrompt,
+  initProfile,
+  listTemplates,
+  parseAiProfileDraft,
+  readProfile,
+  updateDeadlines,
+  updateProfileCourses,
+  updateProfileMeta,
+  updateReviewEngine,
+  updateWeeklySchedule,
+} from '../core/profile-store.js'
 import { buildAssistantPrompt, getQuizStyleInstruction, getTutorStyleInstruction, resolveTutorStyle } from '../core/prompt-builder.js'
 import {
   appendQuizHistory,
@@ -154,6 +166,7 @@ export async function buildDockSummary(root, todayStr = formatLocalDate()) {
       focusMinutesToday: 0,
       overtimeMode: false,
       tutorStyle: 'direct',
+      openWorkbenchOnStart: false,
     }
   }
   const [state, cardBundle, mistakeBundle] = await Promise.all([
@@ -171,6 +184,7 @@ export async function buildDockSummary(root, todayStr = formatLocalDate()) {
     focusMinutesToday: today.focusMinutes || 0,
     overtimeMode: Boolean(today.overtimeMode),
     tutorStyle: preferences.tutorStyle,
+    openWorkbenchOnStart: preferences.openWorkbenchOnStart,
   }
 }
 
@@ -210,6 +224,14 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
       },
     },
     {
+      path: `${API_BASE}/profile/templates`,
+      methods: ['GET'],
+      handler: async () => {
+        const items = await listTemplates()
+        return ok({ items })
+      },
+    },
+    {
       path: `${API_BASE}/profile/init`,
       methods: ['POST'],
       handler: async (request) => {
@@ -224,6 +246,125 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           force: body.force,
         })
         return ok({ profile }, 201)
+      },
+    },
+    {
+      path: `${API_BASE}/profile/meta`,
+      methods: ['PUT'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const body = await readJsonBody(request)
+        const profile = await updateProfileMeta(root, body)
+        return ok({ profile })
+      },
+    },
+    {
+      path: `${API_BASE}/profile/courses`,
+      methods: ['PUT'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const body = await readJsonBody(request)
+        const expectedUpdatedAt = typeof body.expectedUpdatedAt === 'string' && body.expectedUpdatedAt.trim() ? body.expectedUpdatedAt.trim() : null
+        const profile = await updateProfileCourses(root, body.courses, expectedUpdatedAt)
+        return ok({ profile })
+      },
+    },
+    {
+      path: `${API_BASE}/profile/ai-generate`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const body = await readJsonBody(request)
+        const todayStr = parseOptionalDate(body.date)
+        const built = buildAiProfilePrompt({
+          goalText: body.goalText,
+          examDate: typeof body.examDate === 'string' ? body.examDate.trim() : '',
+          dailyMinutes: body.dailyMinutes === undefined ? 90 : body.dailyMinutes,
+          todayStr,
+        })
+        const llmRes = await invokeHostLlm(ctx, {
+          systemPrompt: built.systemPrompt,
+          userPrompt: built.userPrompt,
+          maxTokens: 3200,
+        })
+        const draftProfile = parseAiProfileDraft(llmRes.text, root, todayStr)
+        return ok({ draftProfile, model: llmRes.model })
+      },
+    },
+    {
+      path: `${API_BASE}/analytics`,
+      methods: ['GET'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const url = new URL(request.url, 'http://localhost')
+        const dateParam = url.searchParams.get('date')
+        const todayStr = dateParam !== null ? assertStrictDate(dateParam, 'date') : formatLocalDate()
+        const daysRaw = url.searchParams.get('days')
+        let days = 90
+        if (daysRaw !== null && daysRaw !== '') {
+          if (!/^\d+$/.test(daysRaw)) {
+            throw new WorkbenchError('INVALID_INPUT', 'days 必须为 30..180 的整数', 400)
+          }
+          days = Number(daysRaw)
+        }
+        const courseCode = url.searchParams.get('course') || ''
+        const [state, mistakeBundle, quizHist] = await Promise.all([
+          readState(root),
+          loadMistakes(root, profile),
+          readQuizHistory(root),
+        ])
+        const data = computeAnalyticsSummary({
+          profile,
+          state,
+          mistakes: mistakeBundle.allItems,
+          quizHistory: quizHist.sessions,
+          todayStr,
+          days,
+          courseCode,
+        })
+        return ok(data)
+      },
+    },
+    {
+      path: `${API_BASE}/analytics/ai-diagnose`,
+      methods: ['POST'],
+      handler: async (request) => {
+        const root = resolveRoot()
+        const profile = await requireProfile(root)
+        const body = await readJsonBody(request)
+        const todayStr = parseOptionalDate(body.date)
+        const days = body.days === undefined ? 90 : body.days
+        if (typeof days !== 'number' || !Number.isInteger(days) || days < 30 || days > 180) {
+          throw new WorkbenchError('INVALID_INPUT', 'days 必须为 30..180 的整数', 400)
+        }
+        const courseCode = typeof body.courseCode === 'string' ? body.courseCode.trim() : ''
+        const [state, cardBundle, mistakeBundle, quizHist] = await Promise.all([
+          readState(root),
+          loadAllCards(root, profile, todayStr),
+          loadMistakes(root, profile),
+          readQuizHistory(root),
+        ])
+        const tutorStyle = body.tutorStyle !== undefined
+          ? resolveTutorStyle(body.tutorStyle, { strict: true })
+          : getPreferences(state).tutorStyle
+        const analytics = computeAnalyticsSummary({
+          profile,
+          state,
+          mistakes: mistakeBundle.allItems,
+          quizHistory: quizHist.sessions,
+          todayStr,
+          days,
+          courseCode,
+        })
+        const masterySummary = computeMasterySummary(profile, cardBundle.cards, todayStr)
+        const built = buildAiDiagnosePrompt({ profile, analytics, masterySummary, tutorStyle })
+        const llmRes = await invokeHostLlm(ctx, {
+          systemPrompt: built.systemPrompt,
+          userPrompt: built.userPrompt,
+          maxTokens: 2000,
+        })
+        return ok({ diagnosis: llmRes.text, tutorStyle, model: llmRes.model })
       },
     },
     {

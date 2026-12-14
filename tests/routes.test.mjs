@@ -117,7 +117,7 @@ test('v1.2.0 HTTP API: preferences, dock-summary, masterySummary and ?tag= filte
     // 偏好设置更新与非法拦截
     const prefOk = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'exam', quizWrongImportMode: 'auto' })
     assert.equal(prefOk.status, 200)
-    assert.deepEqual(prefOk.json.data.preferences, { tutorStyle: 'exam', quizWrongImportMode: 'auto' })
+    assert.deepEqual(prefOk.json.data.preferences, { tutorStyle: 'exam', quizWrongImportMode: 'auto', openWorkbenchOnStart: true })
 
     const prefBad = await call('PUT', `${API_BASE}/preferences`, { tutorStyle: 'unknown' })
     assert.equal(prefBad.status, 400)
@@ -367,6 +367,107 @@ test('v1.3.0 HTTP API: 模拟测验组卷、SM-2联动、auto/confirm 错题入�
     assert.equal(exportRes.status, 200)
     const html = await exportRes.text()
     assert.match(html, /密 封 线 内 不 要 答 题/)
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})
+
+test('v1.4.0 HTTP API: 模板列表、可视化 meta/courses 更新、analytics 统计与 openWorkbenchOnStart 透传', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v14-routes-')
+  const { ctx, call } = createMockDshContext()
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    const tpls = await call('GET', `${API_BASE}/profile/templates`)
+    assert.equal(tpls.status, 200)
+    assert.ok(tpls.json.data.items.length >= 4)
+
+    await call('POST', `${API_BASE}/profile/init`, { templateId: 'kaoyan-general' })
+
+    const metaRes = await call('PUT', `${API_BASE}/profile/meta`, {
+      title: '2027 考研计算机冲刺',
+      rules: ['每天 2 小时 408'],
+    })
+    assert.equal(metaRes.status, 200)
+    assert.equal(metaRes.json.data.profile.title, '2027 考研计算机冲刺')
+
+    const coursesRes = await call('PUT', `${API_BASE}/profile/courses`, {
+      courses: [
+        { code: '408', name: '计算机学科专业基础', credits: 150, color: '#4f46e5' },
+        { code: 'EN1', name: '英语一', credits: 100, color: '#10b981' },
+      ],
+    })
+    assert.equal(coursesRes.status, 200)
+    assert.equal(coursesRes.json.data.profile.courses.length, 2)
+
+    await call('POST', `${API_BASE}/today/focus`, { date: '2026-12-14', courseCode: '408', mode: 'pomodoro', minutes: 50 })
+    const ana = await call('GET', `${API_BASE}/analytics?days=30&date=2026-12-14`)
+    assert.equal(ana.status, 200)
+    assert.equal(ana.json.data.heatmap.length, 30)
+    assert.equal(ana.json.data.stats.totalFocusMinutes, 50)
+    assert.equal(ana.json.data.courseFocus30d[0].courseCode, '408')
+
+    await call('PUT', `${API_BASE}/preferences`, { openWorkbenchOnStart: false })
+    const dock = await call('GET', `${API_BASE}/dock-summary?date=2026-12-14`)
+    assert.equal(dock.status, 200)
+    assert.equal(dock.json.data.openWorkbenchOnStart, false)
+
+    // P1-09: GET /analytics 非法 days 参数返回 400
+    const badAna = await call('GET', `${API_BASE}/analytics?days=5`)
+    assert.equal(badAna.status, 400)
+  } finally {
+    dispose()
+    await cleanup()
+  }
+})
+
+test('v1.4.0 HTTP API: AI 规划生成（不直接落盘）与 AI 阶段学习诊断', async () => {
+  const { dir, cleanup } = await createTempStudyDir('zikao-v14-ai-')
+  let nextReply = ''
+  const mockLlm = {
+    listProviders: async () => ['mock-account'],
+    listModels: async () => ['mock-flash'],
+    stream: async () => ({ text: nextReply, model: 'mock-flash' }),
+  }
+  const { ctx, call } = createMockDshContext()
+  ctx.get = (name) => (name === 'llm' ? mockLlm : null)
+  const dispose = registerWorkbenchRoutes(ctx, () => dir)
+
+  try {
+    const init = await call('POST', `${API_BASE}/profile/init`, { templateId: 'cert-general' })
+    const originalTitle = init.json.data.profile.title
+
+    // 1. POST /profile/ai-generate 仅返回规范化草案，不直接覆盖磁盘上的 profile
+    nextReply = JSON.stringify({
+      title: 'AI 生成的法考方案',
+      examTarget: { label: '2027 法考', examDate: '2027-09-18' },
+      courses: [
+        { code: 'LAW1', name: '民法', credits: 150 },
+        { code: 'LAW2', name: '刑法', credits: 150 },
+      ],
+      weeklySchedule: {
+        1: [{ title: '民法总则精讲', courseCode: 'LAW1', minutes: 90 }],
+      },
+    })
+    const genRes = await call('POST', `${API_BASE}/profile/ai-generate`, {
+      goalText: '备考 2027 国家统一法律职业资格考试，每天 2 小时',
+      examDate: '2027-09-18',
+      dailyMinutes: 120,
+    })
+    assert.equal(genRes.status, 200)
+    assert.equal(genRes.json.data.draftProfile.title, 'AI 生成的法考方案')
+    assert.equal(genRes.json.data.draftProfile.courses[0].credits, 150)
+
+    // 确认磁盘 profile 未被覆盖
+    const afterGen = await call('GET', `${API_BASE}/overview?date=2026-12-14`)
+    assert.equal(afterGen.json.data.profile.title, originalTitle)
+
+    // 2. POST /analytics/ai-diagnose 返回阶段诊断文本
+    nextReply = '## 阶段诊断\n1. 本周专注稳定\n2. 建议优先补齐民法薄弱考点'
+    const diagRes = await call('POST', `${API_BASE}/analytics/ai-diagnose`, { days: 30, date: '2026-12-14' })
+    assert.equal(diagRes.status, 200)
+    assert.match(diagRes.json.data.diagnosis, /阶段诊断/)
   } finally {
     dispose()
     await cleanup()

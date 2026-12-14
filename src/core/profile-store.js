@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readJsonIfExists, updateFileAtomic } from './atomic-fs.js'
-import { assertStrictDate } from './schedule.js'
-import { assertSafeMarkdownTarget, resolveSafePath, WorkbenchError } from './workspace.js'
+import { addDays, assertStrictDate, formatLocalDate } from './schedule.js'
+import { assertSafeMarkdownTarget, assertSafeStudyDir, resolveSafePath, WorkbenchError } from './workspace.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const TEMPLATES_DIR = join(__dirname, '..', '..', 'templates')
@@ -17,13 +17,18 @@ function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 }
 
-function assertString(val, field, maxLen, allowEmpty = false) {
+const CONTROL_CHAR_RE = /[\r\n\u0000-\u001f\u007f]/
+
+function assertString(val, field, maxLen, allowEmpty = false, singleLine = false) {
   if (typeof val !== 'string') {
     throw new WorkbenchError('INVALID_PROFILE', `${field} 必须为字符串`, 400)
   }
   const trimmed = val.trim()
   if (!allowEmpty && !trimmed) {
     throw new WorkbenchError('INVALID_PROFILE', `${field} 不能为空`, 400)
+  }
+  if (singleLine && CONTROL_CHAR_RE.test(trimmed)) {
+    throw new WorkbenchError('INVALID_PROFILE', `${field} 不能包含换行或控制字符`, 400)
   }
   if (trimmed.length > maxLen) {
     throw new WorkbenchError('INVALID_PROFILE', `${field} 不能超过 ${maxLen} 字符`, 400)
@@ -117,15 +122,15 @@ export function validateProfile(profile, root = null) {
   if (!isPlainObject(profile)) {
     throw new WorkbenchError('INVALID_PROFILE', 'profile 必须为对象', 400)
   }
-  const title = assertString(profile.title, 'profile.title', 200)
-  const profileId = profile.profileId === undefined ? 'custom-profile' : assertString(profile.profileId, 'profile.profileId', 100)
+  const title = assertString(profile.title, 'profile.title', 200, false, true)
+  const profileId = profile.profileId === undefined ? 'custom-profile' : assertString(profile.profileId, 'profile.profileId', 100, false, true)
 
   if (!isPlainObject(profile.examTarget)) {
     throw new WorkbenchError('INVALID_PROFILE', 'examTarget 必须为对象', 400)
   }
   const examDate = assertStrictDate(profile.examTarget.examDate, 'examTarget.examDate')
   const planStartDate = assertStrictDate(profile.examTarget.planStartDate, 'examTarget.planStartDate')
-  const label = profile.examTarget.label === undefined ? '目标考期' : assertString(profile.examTarget.label, 'examTarget.label', 100)
+  const label = profile.examTarget.label === undefined ? '目标考期' : assertString(profile.examTarget.label, 'examTarget.label', 100, false, true)
   const weekStartDay = profile.examTarget.weekStartDay === undefined ? 1 : profile.examTarget.weekStartDay
   if (weekStartDay !== 1) {
     throw new WorkbenchError('INVALID_PROFILE', 'V1 仅支持 weekStartDay = 1（周一）', 400)
@@ -141,28 +146,32 @@ export function validateProfile(profile, root = null) {
     if (!isPlainObject(c)) {
       throw new WorkbenchError('INVALID_PROFILE', `courses[${idx}] 必须为对象`, 400)
     }
-    const code = assertString(c.code, `courses[${idx}].code`, 30)
+    const code = assertString(c.code, `courses[${idx}].code`, 30, false, true)
     if (seenCourseCodes.has(code)) {
       throw new WorkbenchError('INVALID_PROFILE', `课程代码重复: ${code}`, 400)
     }
     seenCourseCodes.add(code)
-    const name = assertString(c.name, `courses[${idx}].name`, 100)
+    const name = assertString(c.name, `courses[${idx}].name`, 100, false, true)
     const credits = c.credits === undefined ? 0 : c.credits
-    if (typeof credits !== 'number' || !Number.isFinite(credits) || credits < 0 || credits > 100) {
+    if (typeof credits !== 'number' || !Number.isFinite(credits) || credits < 0 || credits > 300) {
       throw new WorkbenchError('INVALID_PROFILE', `courses[${idx}].credits 无效`, 400)
     }
-    const examTerm = c.examTerm === undefined ? '' : assertString(c.examTerm, `courses[${idx}].examTerm`, 40, true)
-    const status = c.status === undefined ? 'active' : assertString(c.status, `courses[${idx}].status`, 30)
-    const notesDir = c.notesDir === undefined ? '' : assertString(c.notesDir, `courses[${idx}].notesDir`, 300, true)
-    const cardsFile = c.cardsFile === undefined ? '' : assertString(c.cardsFile, `courses[${idx}].cardsFile`, 300, true)
-    const color = c.color === undefined ? '#6366f1' : assertString(c.color, `courses[${idx}].color`, 30)
+    const examTerm = c.examTerm === undefined ? '' : assertString(c.examTerm, `courses[${idx}].examTerm`, 40, true, true)
+    const status = c.status === undefined ? 'active' : assertString(c.status, `courses[${idx}].status`, 30, false, true)
+    const notesDir = c.notesDir === undefined ? '' : assertString(c.notesDir, `courses[${idx}].notesDir`, 300, true, true)
+    const cardsFile = c.cardsFile === undefined ? '' : assertString(c.cardsFile, `courses[${idx}].cardsFile`, 300, true, true)
+    const color = c.color === undefined ? '#6366f1' : assertString(c.color, `courses[${idx}].color`, 30, false, true)
 
+    if (notesDir && root) {
+      assertSafeStudyDir(root, notesDir, `课程 ${code} 笔记目录`)
+    }
     if (cardsFile && root) {
       const targetAbs = resolve(assertSafeMarkdownTarget(root, cardsFile, `课程 ${code} 背诵卡文件`))
-      if (seenTargets.has(targetAbs)) {
+      const targetKey = targetAbs.toLowerCase()
+      if (seenTargets.has(targetKey)) {
         throw new WorkbenchError('TARGET_CONFLICT', `多门课程指向同一个背诵卡文件: ${cardsFile}`, 400)
       }
-      seenTargets.add(targetAbs)
+      seenTargets.add(targetKey)
     }
 
     return { code, name, credits, examTerm, status, notesDir, cardsFile, color }
@@ -170,17 +179,25 @@ export function validateProfile(profile, root = null) {
 
   const mistakesFile = profile.paths?.mistakesFile === undefined
     ? '03-真题与错题/错题本.md'
-    : assertString(profile.paths.mistakesFile, 'paths.mistakesFile', 300)
+    : assertString(profile.paths.mistakesFile, 'paths.mistakesFile', 300, false, true)
   const weeklyLogFile = profile.paths?.weeklyLogFile === undefined
     ? '05-进度追踪/周记录.md'
-    : assertString(profile.paths.weeklyLogFile, 'paths.weeklyLogFile', 300)
+    : assertString(profile.paths.weeklyLogFile, 'paths.weeklyLogFile', 300, false, true)
 
   if (root) {
     const mistakesAbs = resolve(assertSafeMarkdownTarget(root, mistakesFile, '错题本文件'))
-    if (seenTargets.has(mistakesAbs)) {
+    const mistakesKey = mistakesAbs.toLowerCase()
+    if (seenTargets.has(mistakesKey)) {
       throw new WorkbenchError('TARGET_CONFLICT', `错题本文件与背诵卡文件冲突: ${mistakesFile}`, 400)
     }
-    seenTargets.add(mistakesAbs)
+    seenTargets.add(mistakesKey)
+
+    const weeklyAbs = resolve(assertSafeMarkdownTarget(root, weeklyLogFile, '周记录文件'))
+    const weeklyKey = weeklyAbs.toLowerCase()
+    if (seenTargets.has(weeklyKey)) {
+      throw new WorkbenchError('TARGET_CONFLICT', `周记录文件与背诵卡/错题本文件冲突: ${weeklyLogFile}`, 400)
+    }
+    seenTargets.add(weeklyKey)
   }
 
   const rulesRaw = profile.rules === undefined ? [] : profile.rules
@@ -207,8 +224,11 @@ export function validateProfile(profile, root = null) {
     throw new WorkbenchError('INVALID_PROFILE', `reviewEngine 仅支持 sm2 或 fsrs: ${reviewEngine}`, 400)
   }
 
+  const updatedAt = typeof profile.updatedAt === 'string' && profile.updatedAt.trim() ? profile.updatedAt.trim() : undefined
+
   return {
     schemaVersion: 1,
+    ...(updatedAt ? { updatedAt } : {}),
     profileId,
     title,
     reviewEngine,
@@ -304,4 +324,328 @@ export async function updateReviewEngine(root, reviewEngine) {
     return `${JSON.stringify(updated, null, 2)}\n`
   })
   return updated
+}
+
+export async function listTemplates() {
+  let entries = []
+  try {
+    entries = await readdir(TEMPLATES_DIR)
+  } catch {
+    return []
+  }
+  const items = []
+  for (const name of entries.sort()) {
+    if (!name.endsWith('.profile.json')) continue
+    const templateId = name.slice(0, -'.profile.json'.length)
+    try {
+      const raw = await readFile(join(TEMPLATES_DIR, name), 'utf8')
+      const parsed = validateProfile(JSON.parse(raw), null)
+      items.push({
+        templateId,
+        title: parsed.title,
+        examLabel: parsed.examTarget.label,
+        examDate: parsed.examTarget.examDate,
+        reviewEngine: parsed.reviewEngine,
+        courseCount: parsed.courses.length,
+        coursesPreview: parsed.courses.map((c) => `${c.code} ${c.name}`).slice(0, 6),
+      })
+    } catch {
+      // skip invalid template files
+    }
+  }
+  return items
+}
+
+function sanitizeDirSegment(val) {
+  return String(val || '')
+    .trim()
+    .replace(/[\\/:*?"<>|.\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 40) || 'course'
+}
+
+export async function updateProfileMeta(root, patch) {
+  if (!isPlainObject(patch)) {
+    throw new WorkbenchError('INVALID_INPUT', 'meta 参数必须为对象', 400)
+  }
+  if (patch.examTarget !== undefined && !isPlainObject(patch.examTarget)) {
+    throw new WorkbenchError('INVALID_INPUT', 'examTarget 必须为对象', 400)
+  }
+  const expectedUpdatedAt = typeof patch.expectedUpdatedAt === 'string' && patch.expectedUpdatedAt.trim()
+    ? patch.expectedUpdatedAt.trim()
+    : null
+  const filePath = resolveSafePath(root, PROFILE_REL_PATH)
+  let updated = null
+  await updateFileAtomic(filePath, (currentRaw) => {
+    if (currentRaw === null) {
+      throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+    }
+    const current = validateProfile(JSON.parse(currentRaw), root)
+    if (expectedUpdatedAt && current.updatedAt && current.updatedAt !== expectedUpdatedAt) {
+      throw new WorkbenchError('PROFILE_CONFLICT', '方案已被其他页面修改，请刷新后再保存', 409)
+    }
+    const candidate = {
+      ...current,
+      updatedAt: new Date().toISOString(),
+      title: patch.title !== undefined ? patch.title : current.title,
+      examTarget: patch.examTarget !== undefined
+        ? { ...current.examTarget, ...patch.examTarget }
+        : current.examTarget,
+      rules: patch.rules !== undefined ? patch.rules : current.rules,
+      overtimeFallback: patch.overtimeFallback !== undefined ? patch.overtimeFallback : current.overtimeFallback,
+    }
+    updated = validateProfile(candidate, root)
+    return `${JSON.stringify(updated, null, 2)}\n`
+  })
+  return updated
+}
+
+export async function updateProfileCourses(root, rawCourses, expectedUpdatedAt = null) {
+  if (!Array.isArray(rawCourses) || rawCourses.length === 0 || rawCourses.length > 50) {
+    throw new WorkbenchError('INVALID_INPUT', 'courses 必须包含 1..50 门课程', 400)
+  }
+  const filePath = resolveSafePath(root, PROFILE_REL_PATH)
+  let updated = null
+  await updateFileAtomic(filePath, (currentRaw) => {
+    if (currentRaw === null) {
+      throw new WorkbenchError('PROFILE_NOT_INITIALIZED', '尚未初始化 study-profile.json', 404)
+    }
+    const current = validateProfile(JSON.parse(currentRaw), root)
+    if (expectedUpdatedAt && current.updatedAt && current.updatedAt !== expectedUpdatedAt) {
+      throw new WorkbenchError('PROFILE_CONFLICT', '科目配置已被其他页面修改，请刷新后再保存', 409)
+    }
+    const existingByCode = new Map(current.courses.map((c) => [c.code, c]))
+    const normalized = rawCourses.map((c) => {
+      if (!isPlainObject(c)) {
+        throw new WorkbenchError('INVALID_PROFILE', '每门课程必须为对象', 400)
+      }
+      const code = assertString(c.code, 'courses[].code', 30, false, true)
+      const name = assertString(c.name, 'courses[].name', 100, false, true)
+      const prev = existingByCode.get(code)
+      const safeFolder = `${sanitizeDirSegment(code)}-${sanitizeDirSegment(name)}`
+      if (c.notesDir !== undefined && typeof c.notesDir !== 'string') {
+        throw new WorkbenchError('INVALID_PROFILE', 'notesDir 必须为字符串', 400)
+      }
+      if (c.cardsFile !== undefined && typeof c.cardsFile !== 'string') {
+        throw new WorkbenchError('INVALID_PROFILE', 'cardsFile 必须为字符串', 400)
+      }
+      const notesDir = c.notesDir && c.notesDir.trim()
+        ? c.notesDir.trim()
+        : (prev?.notesDir || `02-课程笔记/${safeFolder}`)
+      const cardsFile = c.cardsFile && c.cardsFile.trim()
+        ? c.cardsFile.trim()
+        : (prev?.cardsFile || `02-课程笔记/${safeFolder}/背诵卡.md`)
+      return {
+        code,
+        name,
+        credits: c.credits === undefined ? (prev?.credits ?? 0) : c.credits,
+        examTerm: c.examTerm === undefined ? (prev?.examTerm ?? '') : c.examTerm,
+        status: c.status === undefined ? (prev?.status ?? 'active') : c.status,
+        notesDir,
+        cardsFile,
+        color: c.color === undefined ? (prev?.color ?? '#6366f1') : c.color,
+      }
+    })
+    updated = validateProfile({ ...current, updatedAt: new Date().toISOString(), courses: normalized }, root)
+    return `${JSON.stringify(updated, null, 2)}\n`
+  })
+  return updated
+}
+
+export function buildAiProfilePrompt({ goalText, examDate = '', dailyMinutes = 90, todayStr = formatLocalDate() }) {
+  const cleanGoal = typeof goalText === 'string' ? goalText.trim() : ''
+  if (!cleanGoal || cleanGoal.length > 2000) {
+    throw new WorkbenchError('INVALID_INPUT', '请用 1..2000 字描述你的备考目标与科目', 400)
+  }
+  const safeExamDate = examDate ? assertStrictDate(examDate, 'examDate') : ''
+  if (typeof dailyMinutes !== 'number' || !Number.isInteger(dailyMinutes) || dailyMinutes < 15 || dailyMinutes > 600) {
+    throw new WorkbenchError('INVALID_INPUT', 'dailyMinutes 必须为 15..600 的整数', 400)
+  }
+  const mins = dailyMinutes
+
+  const systemPrompt = '你是专业的备考规划架构师。请根据用户的考试目标，输出一个严格合法的 study-profile.json 配置对象，不要输出任何前言、后语或多余解释。'
+  const userPrompt = [
+    `今天是 ${todayStr}。用户备考目标：`,
+    cleanGoal,
+    safeExamDate ? `目标考试日期：${safeExamDate}` : '（如用户未指定考试日期，请按合理考期估算一个未来 YYYY-MM-DD 日期）',
+    `工作日日均可用学习时长：约 ${mins} 分钟`,
+    '',
+    '请严格输出以下 JSON Schema：',
+    '{',
+    '  "title": "方案名称（如：2027 法考客观题+主观题备考）",',
+    '  "examTarget": { "label": "考期名称", "examDate": "YYYY-MM-DD", "planStartDate": "' + todayStr + '", "weekStartDay": 1 },',
+    '  "rules": ["铁律1", "铁律2", "铁律3"],',
+    '  "overtimeFallback": { "minutes": 30, "blocks": [{ "id": "ot-1", "title": "加班保底任务", "minutes": 30, "kind": "review", "courseCode": "ALL" }] },',
+    '  "courses": [{ "code": "简短英文或数字代码", "name": "科目名", "credits": 100, "examTerm": "2027", "color": "#6366f1" }],',
+    '  "weeklySchedule": {',
+    '    "1": [{ "id": "w1-1", "time": "19:30-20:30", "title": "学习任务", "courseCode": "对应科目code", "kind": "main", "minutes": 60 }]',
+    '  },',
+    '  "deadlines": [{ "id": "dl-1", "title": "正式考试", "category": "exam", "date": "YYYY-MM-DD" }]',
+    '}',
+    '要求：weeklySchedule 覆盖 "1" 到 "7"，所有任务块 id 全局唯一，kind 仅限 english/main/review/other，category 仅限 exam/register/english/credit/other。',
+  ].join('\n')
+
+  return { systemPrompt, userPrompt }
+}
+
+/**
+ * 严格解析、安全规范化并校验 AI 生成的备考方案草案（绝不放行越界路径）。
+ */
+export function parseAiProfileDraft(rawText, root = null, todayStr = formatLocalDate()) {
+  const raw = String(rawText || '').trim()
+  const match = raw.match(/\{[\s\S]*\}/)
+  if (!match) {
+    throw new WorkbenchError('AI_PARSE_FAILED', 'AI 未返回合法的备考方案 JSON，请重试', 502)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(match[0])
+  } catch {
+    throw new WorkbenchError('AI_PARSE_FAILED', 'AI 返回的备考方案 JSON 语法损坏，请重试', 502)
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.courses) || parsed.courses.length === 0) {
+    throw new WorkbenchError('AI_PARSE_FAILED', 'AI 返回的方案缺少有效的 courses 列表，请重试', 502)
+  }
+
+  const stripControl = (s) => String(s || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const palette = ['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#3b82f6', '#8b5cf6']
+  const usedCodes = new Set()
+  const codeAliasMap = new Map()
+  const courses = parsed.courses.slice(0, 20).map((c, idx) => {
+    const originalRaw = typeof c?.code === 'string' ? stripControl(c.code) : ''
+    const baseCode = originalRaw ? sanitizeDirSegment(originalRaw).toUpperCase().slice(0, 18) : `SUBJ-${idx + 1}`
+    let code = baseCode || `SUBJ-${idx + 1}`
+    let suffix = 2
+    while (usedCodes.has(code)) {
+      code = `${baseCode}-${suffix}`
+      suffix += 1
+    }
+    usedCodes.add(code)
+    if (originalRaw && !codeAliasMap.has(originalRaw.toLowerCase())) {
+      codeAliasMap.set(originalRaw.toLowerCase(), code)
+    }
+    const name = typeof c?.name === 'string' && stripControl(c.name) ? stripControl(c.name).slice(0, 80) : `科目 ${idx + 1}`
+    const folder = `${sanitizeDirSegment(code)}-${sanitizeDirSegment(name)}`
+    return {
+      code,
+      name,
+      credits: typeof c?.credits === 'number' && Number.isFinite(c.credits) && c.credits >= 0 && c.credits <= 300 ? c.credits : 100,
+      examTerm: typeof c?.examTerm === 'string' ? stripControl(c.examTerm).slice(0, 30) : '',
+      status: 'active',
+      notesDir: `02-课程笔记/${folder}`,
+      cardsFile: `02-课程笔记/${folder}/背诵卡.md`,
+      color: typeof c?.color === 'string' && /^#[0-9a-f]{6}$/i.test(c.color.trim()) ? c.color.trim() : palette[idx % palette.length],
+    }
+  })
+
+  const mapCourseRef = (rawRef, fallback) => {
+    const clean = stripControl(rawRef)
+    if (!clean) return fallback
+    if (clean.toUpperCase() === 'ALL' || clean.toUpperCase() === 'GENERAL' || clean.toUpperCase() === 'ENGLISH') {
+      return clean.toUpperCase()
+    }
+    if (usedCodes.has(clean)) return clean
+    const mapped = codeAliasMap.get(clean.toLowerCase())
+    if (mapped) return mapped
+    return fallback
+  }
+
+  // 归一化 weeklySchedule，保证每个 id 全局唯一且 courseCode 映射一致
+  const weeklySchedule = {}
+  const rawSched = isPlainObject(parsed.weeklySchedule) ? parsed.weeklySchedule : {}
+  for (let d = 1; d <= 7; d += 1) {
+    const dk = String(d)
+    const arr = Array.isArray(rawSched[dk]) ? rawSched[dk].slice(0, 10) : []
+    weeklySchedule[dk] = arr.map((b, idx) => ({
+      id: `ai-d${d}-b${idx + 1}`,
+      time: typeof b?.time === 'string' ? stripControl(b.time).slice(0, 50) : '',
+      title: typeof b?.title === 'string' && stripControl(b.title) ? stripControl(b.title).slice(0, 180) : '核心学习任务',
+      courseCode: mapCourseRef(b?.courseCode, courses[0]?.code || 'ALL'),
+      kind: ALLOWED_KINDS.has(b?.kind) ? b.kind : 'main',
+      minutes: Number.isInteger(b?.minutes) && b.minutes >= 1 && b.minutes <= 600 ? b.minutes : 60,
+    }))
+  }
+
+  const rawOtBlocks = Array.isArray(parsed.overtimeFallback?.blocks) ? parsed.overtimeFallback.blocks.slice(0, 5) : []
+  const otBlocks = rawOtBlocks.length > 0
+    ? rawOtBlocks.map((b, idx) => ({
+        id: `ai-ot-${idx + 1}`,
+        time: '',
+        title: typeof b?.title === 'string' && stripControl(b.title) ? stripControl(b.title).slice(0, 180) : '加班保底刷卡',
+        courseCode: mapCourseRef(b?.courseCode, 'ALL'),
+        kind: ALLOWED_KINDS.has(b?.kind) ? b.kind : 'review',
+        minutes: Number.isInteger(b?.minutes) && b.minutes >= 1 && b.minutes <= 120 ? b.minutes : 15,
+      }))
+    : [{ id: 'ai-ot-1', time: '', title: '加班保底：刷今日到期背诵卡', courseCode: 'ALL', kind: 'review', minutes: 30 }]
+
+  let examDate = todayStr
+  try {
+    examDate = assertStrictDate(parsed.examTarget?.examDate, 'examDate')
+  } catch {
+    examDate = addDays(todayStr, 180)
+  }
+
+  let planStartDate = todayStr
+  try {
+    planStartDate = assertStrictDate(parsed.examTarget?.planStartDate, 'planStartDate')
+  } catch {
+    planStartDate = todayStr
+  }
+
+  const rawDeadlines = Array.isArray(parsed.deadlines) ? parsed.deadlines.slice(0, 20) : []
+  const deadlines = []
+  for (let i = 0; i < rawDeadlines.length; i += 1) {
+    const dl = rawDeadlines[i]
+    const cleanTitle = typeof dl?.title === 'string' ? stripControl(dl.title) : ''
+    if (!isPlainObject(dl) || !cleanTitle) continue
+    try {
+      const validDate = assertStrictDate(dl.date, 'date')
+      deadlines.push({
+        id: `ai-dl-${i + 1}`,
+        title: cleanTitle.slice(0, 180),
+        category: ALLOWED_CATEGORIES.has(dl.category) ? dl.category : 'other',
+        date: validDate,
+        source: typeof dl.source === 'string' ? stripControl(dl.source).slice(0, 180) : '',
+        action: typeof dl.action === 'string' ? stripControl(dl.action).slice(0, 300) : '',
+      })
+    } catch {
+      // skip malformed deadline date
+    }
+  }
+  if (deadlines.length === 0) {
+    deadlines.push({ id: 'ai-dl-exam', title: stripControl(parsed.examTarget?.label) || '目标正式考试', category: 'exam', date: examDate, source: '', action: '' })
+  }
+
+  const rules = Array.isArray(parsed.rules)
+    ? parsed.rules.map((r) => (typeof r === 'string' ? stripControl(r) : '')).filter(Boolean).slice(0, 15)
+    : ['保证充足睡眠，不透支状态', '加班日保底 30 分钟不断档']
+
+  const candidate = {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    profileId: `ai-${Date.now()}`,
+    title: typeof parsed.title === 'string' && stripControl(parsed.title) ? stripControl(parsed.title).slice(0, 180) : 'AI 生成备考方案',
+    reviewEngine: 'fsrs',
+    examTarget: {
+      label: typeof parsed.examTarget?.label === 'string' && stripControl(parsed.examTarget.label) ? stripControl(parsed.examTarget.label).slice(0, 80) : '目标考期',
+      examDate,
+      planStartDate,
+      weekStartDay: 1,
+    },
+    rules,
+    overtimeFallback: {
+      minutes: otBlocks.reduce((s, b) => s + b.minutes, 0),
+      blocks: otBlocks,
+    },
+    courses,
+    weeklySchedule,
+    deadlines,
+    paths: {
+      mistakesFile: '03-真题与错题/错题本.md',
+      weeklyLogFile: '05-进度追踪/周记录.md',
+    },
+  }
+
+  return validateProfile(candidate, root)
 }

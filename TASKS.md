@@ -203,3 +203,51 @@
   - 已完成 Codex CLI 独立审计（产出 3 个 P0、10 个 P1、5 个 P2），全部问题已清零并复测 42/42 全通过。
 - [x] **M14.3 独立纯净 DSH 沙盒实测并确认提交发布 `v1.3.0`**
   - 已在隔离端口 `3457` 全链路实测通过（0 控制台报错）：6 种来源组卷（含仿照真题卷）、10 分钟倒计时、切 Tab 草稿完整保留、交卷自评与 `POST /quiz/complete`（201）结算、SM-2/FSRS 联动 3 张、确认入库 1 道错题（错题本角标实时 +1）、历史记录入库数同步回写、`POST /quiz/export`（200）A4 仿真试卷 HTML 渲染及 WebView 弹窗拦截自动下载降级。
+
+---
+
+# v1.4.0 开发任务清单（多模板可视化配置 + SVG 复盘看板 + 专注首页模式）
+
+> 依据 `SPEC.md` §11 拆解；按「偏好与多模板配置层 → 纯本地复盘统计引擎 → HTTP API → 前端 UI 与专注首页模式 → Codex 审查与沙盒实测」推进。
+
+## Milestone 15：专注首页偏好、多模板库与可视化方案编辑底层
+
+- [x] **M15.1 扩展偏好设置支持 `openWorkbenchOnStart`（`src/core/state-store.js`）**
+  - 在 `DEFAULT_PREFERENCES` 新增 `openWorkbenchOnStart: true`，`updatePreferences` 严格校验布尔类型。
+- [x] **M15.2 新增 3 套通用精选模板与模板扫描（`templates/`、`src/core/profile-store.js`）**
+  - 新增 `kaoyan-general.profile.json`、`gongkao-general.profile.json`、`cert-general.profile.json`，均通过 `validateProfile` 严格校验。
+  - 实现 `listTemplates()`、`updateProfileMeta(root, patch)`、`updateProfileCourses(root, courses)`（自动生成安全 `notesDir`/`cardsFile` 并拒绝受保护路径/重名冲突）。
+  - 实现 AI 备考方案草案提示词与严格规范化校验 `buildAiProfilePrompt` / `parseAiProfileDraft(rawText, root)`。
+- [x] **M15.3 编写 M15 单元测试并通过**
+  - 新增 `tests/profile-v14.test.mjs`，覆盖：4 套模板全量合法性、meta/courses 原子更新与越界拦截、AI 方案 JSON 规范化校验与 `openWorkbenchOnStart` 布尔偏好校验。
+
+---
+
+## Milestone 16：纯本地零依赖复盘与趋势统计引擎
+
+- [x] **M16.1 实现统计聚合引擎（`src/core/analytics.js`）**
+  - 实现 `computeAnalyticsSummary`：90 天本地日期热力图（0..4 分级 + 累计时长/活跃天数/历史最长连打）、近 20 场测验得分率走势（支持科目筛选）、高频失分原因 Top 8 聚合与占比、近 30 天各科专注时长分布。
+  - 实现 `buildAiDiagnosePrompt`（整合热力图、木桶短板、高频失分原因与近期测验走势，注入当前 `tutorStyle`）。
+- [x] **M16.2 编写 M16 单元测试并通过**
+  - 新增 `tests/analytics.test.mjs`，覆盖空数据、跨月/跨年 90 天热力图、历史最长连续打卡、失分原因归一化聚类与 30 天分科时长统计。
+
+---
+
+## Milestone 17：v1.4.0 HTTP API 与前端「复盘与配置」+ 专注首页模式
+
+- [x] **M17.1 实现 6 个新增/扩展 HTTP 路由（`src/api/routes.js`）**
+  - `GET /profile/templates`、`PUT /profile/meta`、`PUT /profile/courses`、`POST /profile/ai-generate`、`GET /analytics`、`POST /analytics/ai-diagnose`，以及 `dock-summary` 透传 `openWorkbenchOnStart`。
+- [x] **M17.2 升级前端 UI（`src/client.js`）**
+  - 实现启动自动直达学习工作台（`openWorkbenchOnStart` + `sessionStorage` 单次防打扰守卫）与偏好开关；
+  - 升级未初始化引导页：展示 4 套精选模板卡片 + AI 一键建考期 + 本地 JSON 导入；
+  - 将「考期与配置」升级为「复盘与配置」：顶部新增纯内联 SVG **90 天学习热力图**、**模拟测验得分率折线图**、**高频失分原因条形图**与**一键 AI 阶段复盘诊断**；下方新增可视化**考期/铁律编辑**、**科目增删改**、**AI 一键建考期**与 **JSON 导出/导入**。
+- [x] **M17.3 编写 M17 HTTP 集成测试并通过**
+  - 在 `tests/routes.test.mjs` 补充 v1.4.0 全链路集成测试（模板列表、meta/courses 更新、AI 方案草案校验、analytics 聚合与 `openWorkbenchOnStart` 透传）。
+
+---
+
+## Milestone 18：v1.4.0 全量验证、Codex 独立审查与沙盒实测
+
+- [x] **M18.1 `npm run check && npm test` 全量通过（51/51）**
+- [x] **M18.2 保持未提交状态交由 Codex CLI 独立审查并清零 P0/P1（2 P0 + 10 P1 + 5 P2 全部清零）**
+- [x] **M18.3 独立纯净 DSH 沙盒实测（含启动自动直达首页、SVG 图表与可视化编辑，0 控制台错误）—— 待用户确认提交发布 `v1.4.0`**
