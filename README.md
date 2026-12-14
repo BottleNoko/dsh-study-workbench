@@ -1,6 +1,6 @@
-# DSH 自考工作台（`@local/zikao-workbench`）
+# DSH 学习工作台（`dsh-study-workbench`）
 
-一款基于 **DeepSeek Harness（DSH / Cordis）** 打造的本地优先、零外部依赖（纯 Node.js + DSH 宿主 React）的自考备考工作台插件。
+一款基于 **DeepSeek Harness（DSH / Cordis）** 打造的本地优先、零外部依赖（纯 Node.js + DSH 宿主 React）的个人学习与备考工作台插件（适用于自考、考研、考公、各类职业资格证等系统化自学场景）。
 
 所有笔记、背诵卡与错题均以标准 Markdown / JSON 存储在本地学习区（天然兼容 Obsidian 与 Git 备份），同时直连 DSH 内置大模型，实现从每日计划、原子卡片复习到错题变式练习的完整学习闭环。
 
