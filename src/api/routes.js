@@ -110,21 +110,36 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
   if (!profile) {
     return { initialized: false, root, profile: null, today: null, warnings: [] }
   }
+  const extraWarnings = []
   const [state, cardBundle, mistakeBundle, kbBundle, lessonsBundle, quizDoc] = await Promise.all([
     readState(root),
     loadAllCards(root, profile, todayStr),
     loadMistakes(root, profile),
-    listKbDocs(root, profile).catch(() => ({ items: [] })),
-    lessons.listLessons(root).catch(() => ({ items: [] })),
-    readQuizHistory(root).catch(() => ({ sessions: [] })),
+    listKbDocs(root, profile).catch((err) => {
+      extraWarnings.push(`学习资料索引读取失败：${err.message}`)
+      return { items: [], warnings: [] }
+    }),
+    lessons.listLessons(root).catch((err) => {
+      extraWarnings.push(`微课列表读取失败：${err.message}`)
+      return { items: [], warnings: [] }
+    }),
+    readQuizHistory(root).catch((err) => {
+      extraWarnings.push(`测验历史读取失败（.workbench/quiz-history.json 可能已损坏）：${err.message}`)
+      return { sessions: [] }
+    }),
   ])
   const kbItems = Array.isArray(kbBundle?.items) ? kbBundle.items : []
   const lessonItems = Array.isArray(lessonsBundle?.items) ? lessonsBundle.items : []
   const quizSessions = Array.isArray(quizDoc?.sessions) ? quizDoc.sessions : []
   const completedLessonUnits = lessonItems.reduce((sum, l) => sum + Number(l.completedUnits || 0), 0)
   const latestQuiz = quizSessions[0] || null
-  const latestQuizPct = latestQuiz && Number(latestQuiz.maxScore) > 0
-    ? Math.round((Number(latestQuiz.score || 0) / Number(latestQuiz.maxScore)) * 100)
+  // P1-06: 优先读取 accuracyPct（保留 0 分有效值），兼容旧字段 earnedScore/totalScore
+  const latestQuizPct = latestQuiz
+    ? (typeof latestQuiz.accuracyPct === 'number' && Number.isFinite(latestQuiz.accuracyPct)
+        ? Math.round(latestQuiz.accuracyPct)
+        : Number(latestQuiz.totalScore) > 0
+          ? Math.round((Number(latestQuiz.earnedScore || 0) / Number(latestQuiz.totalScore)) * 100)
+          : null)
     : null
   const today = computeTodaySummary(profile, state, todayStr)
   const preferences = getPreferences(state)
@@ -176,7 +191,7 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
       quizCount: quizSessions.length,
       latestQuizPct,
     },
-    warnings: [...cardBundle.warnings, ...mistakeBundle.warnings, ...(masterySummary.warnings || [])],
+    warnings: [...cardBundle.warnings, ...mistakeBundle.warnings, ...(masterySummary.warnings || []), ...extraWarnings],
   }
 }
 
@@ -1057,6 +1072,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
           }
         }
 
+        const focusTopic = typeof body.topic === 'string' ? body.topic.replace(/[\r\n]+/g, ' ').trim().slice(0, 200) : ''
         const presetObj = Object.hasOwn(QUIZ_PRESETS, preset) ? QUIZ_PRESETS[preset] : null
         let items = []
         let paperTitle = ''
@@ -1075,6 +1091,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             kbDoc,
             sampleCards,
             countsOverride: objCounts,
+            focusTopic,
           })
           const objRes = await invokeHostLlm(ctx, {
             systemPrompt: builtObj.systemPrompt,
@@ -1082,7 +1099,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             maxTokens: 5000,
           })
           const objItems = parseAiQuizJson(objRes.text, {
-            defaultTag: kbDoc?.title || course.name,
+            defaultTag: focusTopic || kbDoc?.title || course.name,
             expectedCounts: objCounts,
             enforceDefaultScores: true,
           })
@@ -1098,6 +1115,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             sampleCards,
             countsOverride: subjCounts,
             avoidTopics: coveredTopics,
+            focusTopic,
           })
           const subjRes = await invokeHostLlm(ctx, {
             systemPrompt: builtSubj.systemPrompt,
@@ -1105,7 +1123,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             maxTokens: 4500,
           })
           const subjItems = parseAiQuizJson(subjRes.text, {
-            defaultTag: kbDoc?.title || course.name,
+            defaultTag: focusTopic || kbDoc?.title || course.name,
             expectedCounts: subjCounts,
             enforceDefaultScores: true,
           })
@@ -1122,13 +1140,14 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
             weakestTopics,
             kbDoc,
             sampleCards,
+            focusTopic,
           })
           const llmRes = await invokeHostLlm(ctx, {
             systemPrompt: built.systemPrompt,
             userPrompt: built.userPrompt,
             maxTokens: 3500,
           })
-          items = parseAiQuizJson(llmRes.text, { defaultTag: kbDoc?.title || course.name, preset: built.preset })
+          items = parseAiQuizJson(llmRes.text, { defaultTag: focusTopic || kbDoc?.title || course.name, preset: built.preset })
           paperTitle = built.title
           modelName = llmRes.model
         }

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { escapeHtml } from './html.js'
 import { readJsonIfExists, updateFileAtomic } from './atomic-fs.js'
 import { computeCardMasteryScore } from './mastery.js'
@@ -123,6 +124,7 @@ export function buildAiQuizPrompts({
   sampleCards = [],
   countsOverride = null,
   avoidTopics = [],
+  focusTopic = '',
 }) {
   if (!['ai_course', 'ai_weakest', 'ai_kb', 'ai_exam_mimic'].includes(source)) {
     throw new WorkbenchError('INVALID_INPUT', `不支持的 AI 组卷来源: ${source}`, 400)
@@ -169,8 +171,14 @@ export function buildAiQuizPrompts({
       String(kbDoc.content || '').slice(0, 14000),
     ].join('\n')
   } else {
+    const cleanFocus = typeof focusTopic === 'string' ? focusTopic.replace(/[\r\n]+/g, ' ').trim().slice(0, 200) : ''
     const sampleText = sampleCards.slice(0, 8).map((card, i) => `${i + 1}. [${card.tag}] Q: ${card.question}`).join('\n')
-    contextBlock = `【命题范围】中国高等教育自学考试「${course.code} ${course.name}」核心考纲知识点。${sampleText ? `\n\n【当前已建背诵卡参考范围】\n${sampleText}` : ''}`
+    if (cleanFocus) {
+      title = `${course.name} · 「${cleanFocus}」专项小测`
+      contextBlock = `【命题范围限定】请严格围绕课程「${course.code} ${course.name}」的本节核心知识点「${cleanFocus}」命制全部题目，不要偏离该知识点。${sampleText ? `\n\n【相关背诵卡参考】\n${sampleText}` : ''}`
+    } else {
+      contextBlock = `【命题范围】课程「${course.code} ${course.name}」核心考纲知识点。${sampleText ? `\n\n【当前已建背诵卡参考范围】\n${sampleText}` : ''}`
+    }
   }
 
   const systemPrompt = [
@@ -586,10 +594,16 @@ function validateHistoryDoc(parsed) {
 
 export async function readQuizHistory(root) {
   const filePath = resolveSafePath(root, QUIZ_HISTORY_REL_PATH)
-  const data = await readJsonIfExists(filePath)
-  if (data === null) {
-    return { schemaVersion: 1, sessions: [], attempts: {}, paperStats: {} }
+  let raw = null
+  try {
+    raw = await readFile(filePath, 'utf8')
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { schemaVersion: 1, sessions: [], attempts: {}, paperStats: {} }
+    }
+    throw err
   }
+  const data = JSON.parse(raw)
   return validateHistoryDoc(data)
 }
 

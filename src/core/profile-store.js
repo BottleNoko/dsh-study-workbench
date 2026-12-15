@@ -254,6 +254,24 @@ export async function readProfile(root) {
   return validateProfile(raw, root)
 }
 
+function parseTimeRangeMinutes(timeStr) {
+  const m = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{2})\s*[-–—~]\s*(\d{1,2}):(\d{2})$/)
+  if (!m) return null
+  const start = Number(m[1]) * 60 + Number(m[2])
+  const end = Number(m[3]) * 60 + Number(m[4])
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 24 * 60 || end <= start) return null
+  return { start, end }
+}
+
+function formatMinutesRange(start, end) {
+  const fmt = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+  return `${fmt(start)}-${fmt(end)}`
+}
+
+function rangesOverlap(a, b) {
+  return a.start < b.end && b.start < a.end
+}
+
 export async function initProfile(root, options = {}) {
   if (options.force !== undefined && typeof options.force !== 'boolean') {
     throw new WorkbenchError('INVALID_INPUT', 'force 必须为布尔值', 400)
@@ -289,9 +307,115 @@ export async function initProfile(root, options = {}) {
           })
           .filter(Boolean)
       : baseRaw.courses
+    const finalCourses = nextCourses.length > 0 ? nextCourses : baseRaw.courses
     const nextExamDate = typeof c.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.examDate.trim())
       ? c.examDate.trim()
       : baseRaw.examTarget.examDate
+
+    // P1-01: 仅同步 exam 类别的时间窗，绝不覆盖 register 等其他日期
+    let examUpdated = false
+    const nextDeadlines = Array.isArray(baseRaw.deadlines)
+      ? baseRaw.deadlines.map((d) => {
+          if (!examUpdated && d?.category === 'exam') {
+            examUpdated = true
+            return { ...d, date: nextExamDate }
+          }
+          return d
+        })
+      : []
+
+    // P1-02 / M32-P1-08 / M32-P1-09: 仅删除确属已移除科目的任务，保留所有通用/跨科任务（如 ENGLISH/REVIEW/ALL）；改名不留简称残留；新增科目避开已有时间段
+    let nextWeeklySchedule = baseRaw.weeklySchedule
+    if (Array.isArray(c.courses) && c.courses.length > 0 && isPlainObject(baseRaw.weeklySchedule)) {
+      const validCourseMap = new Map(finalCourses.map((fc) => [fc.code, fc]))
+      const oldCourseNameByCode = new Map((baseRaw.courses || []).map((bc) => [bc.code, bc.name]))
+      const removedCourseCodes = new Set(
+        (baseRaw.courses || []).map((bc) => bc.code).filter((code) => !validCourseMap.has(code)),
+      )
+      const mappedSchedule = {}
+      const coveredCodes = new Set()
+      for (const dayKey of Object.keys(baseRaw.weeklySchedule)) {
+        const blocks = Array.isArray(baseRaw.weeklySchedule[dayKey]) ? baseRaw.weeklySchedule[dayKey] : []
+        const kept = []
+        for (const blk of blocks) {
+          if (!blk) continue
+          const code = blk.courseCode || 'ALL'
+          if (removedCourseCodes.has(code)) continue
+          if (validCourseMap.has(code)) {
+            const newName = validCourseMap.get(code).name
+            const oldName = oldCourseNameByCode.get(code)
+            let title = String(blk.title || '')
+            if (oldName && oldName !== newName) {
+              if (title.includes(oldName)) {
+                title = title.replaceAll(oldName, () => newName)
+              } else {
+                title = `${newName}核心精讲 + 复习巩固`
+              }
+            }
+            kept.push({ ...blk, title })
+            coveredCodes.add(code)
+          } else {
+            // 非课程通用任务（如 ALL / GENERAL / ENGLISH / REVIEW）原样保留
+            kept.push(blk)
+          }
+        }
+        mappedSchedule[dayKey] = kept
+      }
+      // 为新增且尚未排进课表的科目按分钟区间判交集，分配不重叠的日期与时段（允许首尾相接，耗尽则报错提示）
+      const preferredStarts = [
+        20 * 60, 21 * 60, 19 * 60, 18 * 60, 22 * 60,
+        8 * 60, 9 * 60, 10 * 60, 14 * 60, 15 * 60, 16 * 60, 17 * 60,
+        11 * 60, 12 * 60, 13 * 60, 7 * 60,
+      ]
+      const dayOrder = ['1', '2', '3', '4', '5', '6', '7']
+      let addIdx = 0
+      for (const fc of finalCourses) {
+        if (coveredCodes.has(fc.code)) continue
+        addIdx += 1
+        const sortedDays = [...dayOrder].sort((a, b) => (mappedSchedule[a]?.length || 0) - (mappedSchedule[b]?.length || 0))
+        let chosenDay = null
+        let chosenTime = ''
+        for (const dk of sortedDays) {
+          const dayBlocks = mappedSchedule[dk] || []
+          if (dayBlocks.length >= 20) continue
+          const occupied = dayBlocks.map((b) => parseTimeRangeMinutes(b.time)).filter(Boolean)
+          // 候选起点：优先常规整点 + 既有任务结束时刻（支持首尾无缝衔接）
+          const dynamicStarts = [...preferredStarts]
+          for (const occ of occupied) {
+            if (occ.end + 60 <= 23 * 60 && !dynamicStarts.includes(occ.end)) {
+              dynamicStarts.push(occ.end)
+            }
+          }
+          for (const start of dynamicStarts) {
+            const cand = { start, end: start + 60 }
+            if (!occupied.some((occ) => rangesOverlap(cand, occ))) {
+              chosenDay = dk
+              chosenTime = formatMinutesRange(cand.start, cand.end)
+              break
+            }
+          }
+          if (chosenDay) break
+        }
+        if (!chosenDay || !chosenTime) {
+          throw new WorkbenchError(
+            'SCHEDULE_CONFLICT',
+            `本周课表可用时段已排满，无法为新增科目「${fc.name}」自动分配不冲突的时间段，请减少科目数或初始化后在课表编辑器中手动调整`,
+            400,
+          )
+        }
+        if (!Array.isArray(mappedSchedule[chosenDay])) mappedSchedule[chosenDay] = []
+        mappedSchedule[chosenDay].push({
+          id: `custom-${sanitizeDirSegment(fc.code).toLowerCase()}-${addIdx}`,
+          time: chosenTime,
+          title: `${fc.name}核心精讲 + 制作记忆卡`,
+          courseCode: fc.code,
+          kind: 'main',
+          minutes: 60,
+        })
+      }
+      nextWeeklySchedule = mappedSchedule
+    }
+
     raw = {
       ...baseRaw,
       title: typeof c.title === 'string' && c.title.trim() ? c.title.trim() : baseRaw.title,
@@ -300,10 +424,9 @@ export async function initProfile(root, options = {}) {
         label: typeof c.examLabel === 'string' && c.examLabel.trim() ? c.examLabel.trim() : baseRaw.examTarget.label,
         examDate: nextExamDate,
       },
-      courses: nextCourses.length > 0 ? nextCourses : baseRaw.courses,
-      deadlines: Array.isArray(baseRaw.deadlines)
-        ? baseRaw.deadlines.map((d, i) => (i === 0 ? { ...d, date: nextExamDate } : d))
-        : [],
+      courses: finalCourses,
+      weeklySchedule: nextWeeklySchedule,
+      deadlines: nextDeadlines,
     }
   }
   const validated = validateProfile(raw, root)

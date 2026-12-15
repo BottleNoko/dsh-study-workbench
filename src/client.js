@@ -569,6 +569,7 @@ window.__ModuleLoader__.load({
 
     const TTS_RATES = [0.8, 1.0, 1.25, 1.5]
     const TTS_RATE_KEY = 'study-workbench:tts-rate'
+    const LEGACY_TTS_RATE_KEY = 'zikao-workbench:tts-rate'
     let ttsRunToken = 0
 
     function emitWorkbenchUpdated() {
@@ -585,7 +586,8 @@ window.__ModuleLoader__.load({
 
     function loadSavedTtsRate() {
       try {
-        const raw = Number(window.localStorage.getItem(TTS_RATE_KEY))
+        const stored = window.localStorage.getItem(TTS_RATE_KEY) ?? window.localStorage.getItem(LEGACY_TTS_RATE_KEY)
+        const raw = Number(stored)
         if (TTS_RATES.includes(raw)) return raw
       } catch {
         // ignore
@@ -675,11 +677,14 @@ window.__ModuleLoader__.load({
     }
 
     const TTS_VOICE_KEY = 'study-workbench:tts-voice'
+    const LEGACY_TTS_VOICE_KEY = 'zikao-workbench:tts-voice'
     const NOVELTY_VOICE_RE = /\b(Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley|Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox)\b/i
 
     function loadSavedTtsVoice() {
       try {
-        return window.localStorage.getItem(TTS_VOICE_KEY) || ''
+        const cur = window.localStorage.getItem(TTS_VOICE_KEY)
+        if (cur !== null) return cur
+        return window.localStorage.getItem(LEGACY_TTS_VOICE_KEY) || ''
       } catch {
         return ''
       }
@@ -687,8 +692,8 @@ window.__ModuleLoader__.load({
 
     function saveTtsVoice(voiceURI) {
       try {
-        if (!voiceURI) window.localStorage.removeItem(TTS_VOICE_KEY)
-        else window.localStorage.setItem(TTS_VOICE_KEY, String(voiceURI))
+        window.localStorage.removeItem(LEGACY_TTS_VOICE_KEY)
+        window.localStorage.setItem(TTS_VOICE_KEY, voiceURI ? String(voiceURI) : '')
       } catch {
         // ignore
       }
@@ -2661,12 +2666,13 @@ window.__ModuleLoader__.load({
       const done = lesson?.units.filter(u => u.completed).length
       const post = (path, body) => apiFetch(path, { method: 'POST', body: JSON.stringify(body) })
 
-      async function run(label, work) {
+      async function run(label, work, { onCommitted } = {}) {
         const seq = ++reqSeq.current
         setBusy(label)
         setError('')
         try {
           const apply = await work()
+          onCommitted?.()
           if (seq === reqSeq.current) apply()
         } catch (err) {
           if (seq === reqSeq.current) setError(friendlyAiError(err, '课程精讲'))
@@ -2748,7 +2754,7 @@ window.__ModuleLoader__.load({
         run('正在按考纲编排微课…', async () => {
           const result = await post('/lessons/generate', { courseCode, source, docId, topic, syllabusDocId })
           return () => show(result.lesson, true)
-        })
+        }, { onCommitted: () => onOverviewChanged?.() })
       }
 
       function remove() {
@@ -2760,19 +2766,19 @@ window.__ModuleLoader__.load({
             setItems(old => old.filter(i => i.lessonId !== lesson.lessonId))
             setLesson(null)
           }
-        })
+        }, { onCommitted: () => onOverviewChanged?.() })
       }
 
       function submit(path, body, after) {
+        const mutatesOverview = path === '/lessons/progress' || path === '/lessons/feynman' || !path.startsWith('/lessons/')
         run('正在处理…', async () => {
           const result = await post(path, path.startsWith('/lessons/')
             ? { lessonId: lesson.lessonId, unitId: unit.unitId, ...body } : body)
           return () => {
             if (result.lesson) show(result.lesson)
-            else onOverviewChanged()
             after?.(result)
           }
-        })
+        }, mutatesOverview ? { onCommitted: () => onOverviewChanged?.() } : undefined)
       }
 
       function select(label, value, change, options, disabled = !!busy) {
@@ -4074,10 +4080,12 @@ window.__ModuleLoader__.load({
       const [courseCode, setCourseCode] = useState(savedDraft.current?.paper?.courseCode || courses?.[0]?.code || '')
       const [source, setSource] = useState(savedDraft.current?.paper?.source || 'local_cards')
       const [preset, setPreset] = useState('quick5')
+      const [focusTopic, setFocusTopic] = useState('')
 
       useEffect(() => {
         if (!quizSeed || !quizSeed.seq) return
         if (quizSeed.courseCode) setCourseCode(quizSeed.courseCode)
+        setFocusTopic(String(quizSeed.topic || ''))
         setSource('ai_course')
         setPreset('quick5')
         setPhase('setup')
@@ -4278,6 +4286,7 @@ window.__ModuleLoader__.load({
             preset,
             count: Number(localCount) || 5,
             docId: selectedDocId || undefined,
+            topic: source === 'ai_course' && focusTopic.trim() ? focusTopic.trim() : undefined,
           }
           const res = await apiFetch('/quiz/generate', { method: 'POST', body: JSON.stringify(payload) })
           const nextAttemptId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
@@ -4560,7 +4569,7 @@ window.__ModuleLoader__.load({
               { className: 'zw-row', style: { marginBottom: 10 } },
               h(
                 'select',
-                { className: 'zw-input', value: courseCode, onChange: (e) => setCourseCode(e.target.value) },
+                { className: 'zw-input', value: courseCode, onChange: (e) => { setCourseCode(e.target.value); setFocusTopic('') } },
                 (courses || []).map((c) => h('option', { key: c.code, value: c.code }, `${c.code} ${c.name}`)),
               ),
               h(
@@ -4598,6 +4607,23 @@ window.__ModuleLoader__.load({
                 h('option', { value: '30' }, '倒计时：30 分钟'),
               ),
             ),
+            source === 'ai_course'
+              ? h(
+                  'div',
+                  { className: 'zw-row', style: { marginBottom: 10 } },
+                  h('span', { className: 'zw-sub', style: { marginTop: 0, whiteSpace: 'nowrap' } }, '限定本节/知识点（可选）：'),
+                  h('input', {
+                    className: 'zw-input',
+                    style: { flex: 1 },
+                    value: focusTopic,
+                    placeholder: '留空则按整门科目考纲出卷；填知识点（如：极限）则专攻该知识点',
+                    onChange: (e) => setFocusTopic(e.target.value),
+                  }),
+                  focusTopic
+                    ? h('button', { type: 'button', className: 'zw-btn', onClick: () => setFocusTopic('') }, '清空')
+                    : null,
+                )
+              : null,
             source === 'ai_kb' || source === 'ai_exam_mimic'
               ? h(
                   'div',
@@ -5588,7 +5614,20 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'zw-row', style: { marginTop: 12 } },
-                  h('button', { type: 'button', className: 'zw-btn', onClick: () => setCustomCourses((list) => [...list, { code: `SUBJ-${String(list.length + 1).padStart(2, '0')}`, name: '' }]) }, '+ 添加科目'),
+                  h('button', {
+                    type: 'button',
+                    className: 'zw-btn',
+                    onClick: () => setCustomCourses((list) => {
+                      const used = new Set(list.map((it) => String(it.code || '').trim().toUpperCase()))
+                      let n = 1
+                      let nextCode = `SUBJ-${String(n).padStart(2, '0')}`
+                      while (used.has(nextCode)) {
+                        n += 1
+                        nextCode = `SUBJ-${String(n).padStart(2, '0')}`
+                      }
+                      return [...list, { code: nextCode, name: '' }]
+                    }),
+                  }, '+ 添加科目'),
                   h('button', { type: 'submit', className: 'zw-btn zw-btn-primary', disabled: busy }, busy ? '正在初始化…' : '确认并进入工作台 →'),
                   h('button', { type: 'button', className: 'zw-btn', disabled: busy, onClick: () => applyTemplate(selectedTpl.templateId) }, '跳过定制，直接使用默认模板'),
                 ),
@@ -5945,10 +5984,16 @@ window.__ModuleLoader__.load({
 
     const ONBOARDING_GUIDE_KEY = 'study-workbench:onboarding-guide-dismissed'
 
+    function getOnboardingGuideKey(root, profileId) {
+      const scope = String(root || profileId || '').trim()
+      return scope ? `${ONBOARDING_GUIDE_KEY}:${encodeURIComponent(scope)}` : ONBOARDING_GUIDE_KEY
+    }
+
     function OnboardingGuideCard({ progress, dismissed, onDismiss, onJumpTab }) {
       if (dismissed) return null
       const p = progress || {}
-      const step1Done = (p.kbDocsCount || 0) > 0 || (p.lessonsCount || 0) > 0
+      // P1-07: 导入资料、开微课或直接制卡均可满足起步条件
+      const step1Done = (p.kbDocsCount || 0) > 0 || (p.lessonsCount || 0) > 0 || (p.cardsTotal || 0) > 0
       const step2Done = (p.completedLessonUnits || 0) > 0 || (p.cardsTotal || 0) > 0
       const step3Done = (p.quizCount || 0) > 0 || (p.studiedCards || 0) > 0
       const doneCount = (step1Done ? 1 : 0) + (step2Done ? 1 : 0) + (step3Done ? 1 : 0)
@@ -6051,22 +6096,24 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState(null)
       const [tab, setTab] = useState('today')
-      const [guideDismissed, setGuideDismissed] = useState(() => {
+      const guideKey = getOnboardingGuideKey(data?.root, data?.profile?.profileId)
+      const [guideDismissed, setGuideDismissed] = useState(false)
+      useEffect(() => {
         try {
-          return window.localStorage.getItem(ONBOARDING_GUIDE_KEY) === '1'
+          setGuideDismissed(window.localStorage.getItem(guideKey) === '1')
         } catch {
-          return false
+          setGuideDismissed(false)
         }
-      })
+      }, [guideKey])
       const setGuideHidden = useCallback((hidden) => {
         setGuideDismissed(hidden)
         try {
-          if (hidden) window.localStorage.setItem(ONBOARDING_GUIDE_KEY, '1')
-          else window.localStorage.removeItem(ONBOARDING_GUIDE_KEY)
+          if (hidden) window.localStorage.setItem(guideKey, '1')
+          else window.localStorage.removeItem(guideKey)
         } catch {
           // ignore
         }
-      }, [])
+      }, [guideKey])
       const [lessonSeed, setLessonSeed] = useState({})
       const [quizSeed, setQuizSeed] = useState({ courseCode: '', topic: '', seq: 0 })
       function launchLesson(seed) {

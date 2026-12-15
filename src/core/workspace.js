@@ -151,7 +151,11 @@ export function resolveWorkspaceRoot(ctx, config = {}) {
         : null
   if (envName) {
     const rawEnv = process.env[envName]
-    const abs = resolve(rawEnv.trim())
+    const trimmed = rawEnv.trim()
+    if (!trimmed) {
+      throw new WorkbenchError('INVALID_ROOT', `环境变量 ${envName} 不能为空白字符串`, 400)
+    }
+    const abs = resolve(trimmed)
     if (!existsSync(abs) || !isDirectory(abs)) {
       throw new WorkbenchError('WORKSPACE_NOT_FOUND', `环境变量 ${envName} 指向的目录不存在: ${rawEnv}`, 404)
     }

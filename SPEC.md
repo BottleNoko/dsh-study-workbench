@@ -1,8 +1,23 @@
-# DSH 自考工作台（`@local/zikao-workbench`）— 架构规格说明书（`SPEC.md`）
+# 求索 · DSH Study（`dsh-study-workbench`）— 架构规格说明书（`SPEC.md`）
 
-- **项目代号**：`zikao-workbench`
-- **插件包名**：`@local/zikao-workbench`
-- **当前版本**：`v1.4.0`（在 v1.3.0 基础上新增可视化方案配置与多模板生态、AI 一键建考期、纯本地零依赖 SVG 复盘统计看板与 AI 阶段复盘诊断，以及「启动 DSH 自动直达学习工作台」专注首页模式）
+> **v2.0.0 命名与迁移说明（P2-02）**：本项目已正式升级为开源通用自主学习工作台 **求索 · DSH Study**，下文历史章节保留 v1.x 演进时的原始命名背景；现行对外标识与兼容边界以下表为准：
+>
+> | 维度 | 旧标识（v1.x） | 现行标识（v2.0.0+） | 兼容策略 |
+> |---|---|---|---|
+> | npm 包名 & 客户端模块 ID | `@local/zikao-workbench` | `dsh-study-workbench` | 需按新包名重新挂载 |
+> | Cordis 插件 ID / 面板 / NS | `zikao-workbench` | `study-workbench` | 需按新插件 ID 配置 |
+> | HTTP API 前缀 | `/api/zikao-workbench` | `/api/study-workbench` | 仅保留新前缀 |
+> | 宿主工具名 | `zikao_get_overview` / `zikao_add_mistake` / `zikao_add_card` | `study_get_overview` / `study_add_mistake` / `study_add_card` | 仅保留新工具名 |
+> | CLI 脚本与命令 | `bin/zikao-cli.mjs` / `zikao-workbench` | `bin/study-cli.mjs` / `study-workbench` | 仅保留新命令名 |
+> | 环境变量（学习区根） | `ZIKAO_WORKBENCH_ROOT` | `STUDY_WORKBENCH_ROOT` | **向后兼容旧变量**（新变量优先；纯空白值直接拒绝） |
+> | 环境变量（沙盒端口） | `ZIKAO_DSH_PORT` | `STUDY_DSH_PORT` | `sandbox-dsh.sh` 支持空值回退至旧变量与默认端口 3456 |
+> | 本地学习区数据文件 | `.workbench/study-profile.json`、`sm2-state.json`、`state.json` 等 | 保持完全一致 | **100% 无损兼容既有学习区数据** |
+> | 浏览器语音偏好存储 | `zikao-workbench:tts-rate` / `tts-voice` | `study-workbench:tts-rate` / `tts-voice` | 读取时自动回退兼容旧 key |
+> | 引导隐藏偏好 | 无 | `study-workbench:onboarding-guide-dismissed:<scope>` | 按学习区独立隔离 |
+
+- **项目代号**：`study-workbench`（原 `zikao-workbench`）
+- **插件包名**：`dsh-study-workbench`（原 `@local/zikao-workbench`）
+- **当前版本**：`v2.0.0`（在 v1.4–v1.6 基础上新增考纲分级课程精讲、Apple HIG 原生视觉重设计、通用自考模板、30 秒模板定制、无门槛 3 步引导与首次学习成果卡）
 - **运行平台**：DeepSeek Harness（DSH / Cordis 插件体系，Node.js `>=20`，零外部 Python/Bash 运行时依赖）
 - **协同契约**：遵循同目录 `AGENTS.md`，开发拆解见 `TASKS.md`，独立审计输出至 `REVIEW.md`
 
