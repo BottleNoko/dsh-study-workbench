@@ -259,9 +259,53 @@ export async function initProfile(root, options = {}) {
     throw new WorkbenchError('INVALID_INPUT', 'force 必须为布尔值', 400)
   }
   const filePath = resolveSafePath(root, PROFILE_REL_PATH)
-  const raw = options.profile !== undefined
+  const baseRaw = options.profile !== undefined
     ? options.profile
     : await loadTemplate(options.templateId || 'zhejiang-chinese-202704')
+  let raw = baseRaw
+  if (options.profile === undefined && isPlainObject(options.customize)) {
+    const c = options.customize
+    const nextCourses = Array.isArray(c.courses) && c.courses.length > 0
+      ? c.courses
+          .map((item, idx) => {
+            const name = typeof item?.name === 'string' ? item.name.trim() : ''
+            if (!name) return null
+            const baseCourse = Array.isArray(baseRaw.courses) ? baseRaw.courses[idx] : null
+            const code = typeof item?.code === 'string' && item.code.trim()
+              ? item.code.trim()
+              : (baseCourse?.code || `SUBJ-${String(idx + 1).padStart(2, '0')}`)
+            const seg = `${sanitizeDirSegment(code)}-${sanitizeDirSegment(name)}`
+            const notesDir = `02-课程笔记/${seg}`
+            return {
+              code,
+              name,
+              credits: baseCourse?.credits ?? 4,
+              examTerm: baseCourse?.examTerm || '下一考期',
+              status: 'active',
+              notesDir,
+              cardsFile: `${notesDir}/背诵卡.md`,
+              color: baseCourse?.color || ['#007AFF', '#30D158', '#FF9F0A', '#AF52DE', '#FF453A'][idx % 5],
+            }
+          })
+          .filter(Boolean)
+      : baseRaw.courses
+    const nextExamDate = typeof c.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.examDate.trim())
+      ? c.examDate.trim()
+      : baseRaw.examTarget.examDate
+    raw = {
+      ...baseRaw,
+      title: typeof c.title === 'string' && c.title.trim() ? c.title.trim() : baseRaw.title,
+      examTarget: {
+        ...baseRaw.examTarget,
+        label: typeof c.examLabel === 'string' && c.examLabel.trim() ? c.examLabel.trim() : baseRaw.examTarget.label,
+        examDate: nextExamDate,
+      },
+      courses: nextCourses.length > 0 ? nextCourses : baseRaw.courses,
+      deadlines: Array.isArray(baseRaw.deadlines)
+        ? baseRaw.deadlines.map((d, i) => (i === 0 ? { ...d, date: nextExamDate } : d))
+        : [],
+    }
+  }
   const validated = validateProfile(raw, root)
 
   await updateFileAtomic(filePath, (currentRaw) => {
@@ -347,6 +391,7 @@ export async function listTemplates() {
         examDate: parsed.examTarget.examDate,
         reviewEngine: parsed.reviewEngine,
         courseCount: parsed.courses.length,
+        courses: parsed.courses.map((c) => ({ code: c.code, name: c.name })),
         coursesPreview: parsed.courses.map((c) => `${c.code} ${c.name}`).slice(0, 6),
       })
     } catch {

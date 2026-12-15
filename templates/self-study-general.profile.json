@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "profileId": "self-study-general-2027",
+  "title": "自考通用备考计划（不限省份与专业）",
+  "reviewEngine": "sm2",
+  "examTarget": {
+    "label": "目标自考考期",
+    "examDate": "2027-04-17",
+    "planStartDate": "2026-12-01",
+    "weekStartDay": 1
+  },
+  "rules": [
+    "先紧贴考纲攻克高频核心章节，再补理解与知会考点",
+    "学完一节立刻拆成记忆卡片并自测巩固",
+    "加班或忙碌日保底 30 分钟复习不断档"
+  ],
+  "overtimeFallback": {
+    "minutes": 30,
+    "blocks": [
+      { "id": "ss-ot-1", "title": "复习今日到期记忆卡片", "minutes": 20, "kind": "review", "courseCode": "ALL" },
+      { "id": "ss-ot-2", "title": "复盘 2 道待攻克错题", "minutes": 10, "kind": "review", "courseCode": "ALL" }
+    ]
+  },
+  "courses": [
+    {
+      "code": "SUBJ-01",
+      "name": "专业核心课一",
+      "credits": 6,
+      "examTerm": "下一考期",
+      "status": "active",
+      "notesDir": "02-课程笔记/SUBJ-01-专业核心课一",
+      "cardsFile": "02-课程笔记/SUBJ-01-专业核心课一/背诵卡.md",
+      "color": "#007AFF"
+    },
+    {
+      "code": "SUBJ-02",
+      "name": "专业核心课二",
+      "credits": 6,
+      "examTerm": "下一考期",
+      "status": "active",
+      "notesDir": "02-课程笔记/SUBJ-02-专业核心课二",
+      "cardsFile": "02-课程笔记/SUBJ-02-专业核心课二/背诵卡.md",
+      "color": "#30D158"
+    },
+    {
+      "code": "SUBJ-03",
+      "name": "公共基础课",
+      "credits": 4,
+      "examTerm": "下一考期",
+      "status": "active",
+      "notesDir": "02-课程笔记/SUBJ-03-公共基础课",
+      "cardsFile": "02-课程笔记/SUBJ-03-公共基础课/背诵卡.md",
+      "color": "#FF9F0A"
+    }
+  ],
+  "weeklySchedule": {
+    "1": [
+      { "id": "ss-1-a", "time": "20:00-21:00", "title": "专业核心课一精讲 + 制作记忆卡", "courseCode": "SUBJ-01", "kind": "main", "minutes": 60 }
+    ],
+    "2": [
+      { "id": "ss-2-b", "time": "20:00-21:00", "title": "专业核心课二精讲 + 随堂小测", "courseCode": "SUBJ-02", "kind": "main", "minutes": 60 }
+    ],
+    "3": [
+      { "id": "ss-3-c", "time": "20:00-21:00", "title": "公共基础课高频考点梳理", "courseCode": "SUBJ-03", "kind": "main", "minutes": 60 }
+    ],
+    "4": [
+      { "id": "ss-4-a", "time": "20:00-21:00", "title": "专业核心课一真题演练", "courseCode": "SUBJ-01", "kind": "main", "minutes": 60 }
+    ],
+    "5": [
+      { "id": "ss-5-rev", "time": "20:00-20:45", "title": "到期记忆卡片清空 + 错题复盘", "courseCode": "ALL", "kind": "review", "minutes": 45 }
+    ],
+    "6": [
+      { "id": "ss-6-mock", "time": "09:30-11:00", "title": "全真模拟小测 + 错题整理", "courseCode": "ALL", "kind": "review", "minutes": 90 }
+    ],
+    "7": [
+      { "id": "ss-7-retro", "time": "10:00-11:00", "title": "周日阶段复盘与下周计划微调", "courseCode": "ALL", "kind": "review", "minutes": 60 }
+    ]
+  },
+  "deadlines": [
+    { "id": "dl-self-exam", "title": "目标自考正式考试", "category": "exam", "date": "2027-04-17", "source": "省教育考试院通知", "action": "" }
+  ],
+  "paths": {
+    "mistakesFile": "03-真题与错题/错题本.md",
+    "weeklyLogFile": "05-进度追踪/周记录.md"
+  }
+}

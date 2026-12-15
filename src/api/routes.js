@@ -110,11 +110,22 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
   if (!profile) {
     return { initialized: false, root, profile: null, today: null, warnings: [] }
   }
-  const [state, cardBundle, mistakeBundle] = await Promise.all([
+  const [state, cardBundle, mistakeBundle, kbBundle, lessonsBundle, quizDoc] = await Promise.all([
     readState(root),
     loadAllCards(root, profile, todayStr),
     loadMistakes(root, profile),
+    listKbDocs(root, profile).catch(() => ({ items: [] })),
+    lessons.listLessons(root).catch(() => ({ items: [] })),
+    readQuizHistory(root).catch(() => ({ sessions: [] })),
   ])
+  const kbItems = Array.isArray(kbBundle?.items) ? kbBundle.items : []
+  const lessonItems = Array.isArray(lessonsBundle?.items) ? lessonsBundle.items : []
+  const quizSessions = Array.isArray(quizDoc?.sessions) ? quizDoc.sessions : []
+  const completedLessonUnits = lessonItems.reduce((sum, l) => sum + Number(l.completedUnits || 0), 0)
+  const latestQuiz = quizSessions[0] || null
+  const latestQuizPct = latestQuiz && Number(latestQuiz.maxScore) > 0
+    ? Math.round((Number(latestQuiz.score || 0) / Number(latestQuiz.maxScore)) * 100)
+    : null
   const today = computeTodaySummary(profile, state, todayStr)
   const preferences = getPreferences(state)
   const masterySummary = computeMasterySummary(profile, cardBundle.cards, todayStr)
@@ -156,6 +167,15 @@ export async function buildOverviewData(root, todayStr = formatLocalDate()) {
     }),
     reviewSummary: { dueToday, cardsTotal: cardBundle.cards.length },
     mistakesSummary: mistakeBundle.summary,
+    onboardingProgress: {
+      kbDocsCount: kbItems.length,
+      lessonsCount: lessonItems.length,
+      completedLessonUnits,
+      cardsTotal: cardBundle.cards.length,
+      studiedCards: masterySummary.overall?.studiedCards ?? 0,
+      quizCount: quizSessions.length,
+      latestQuizPct,
+    },
     warnings: [...cardBundle.warnings, ...mistakeBundle.warnings, ...(masterySummary.warnings || [])],
   }
 }
@@ -249,6 +269,7 @@ export function createRouteHandlers(resolveRoot, ctx = null) {
         const profile = await initProfile(root, {
           templateId: body.templateId,
           profile: body.profile,
+          customize: body.customize,
           force: body.force,
         })
         return ok({ profile }, 201)
